@@ -53,6 +53,10 @@ type ConversationProcessRequest struct {
 	Token      string               `json:"token,omitempty"`
 
 	ReportVersion bool `json:"reportVersion,omitempty"`
+
+	// Only StartGrokText can populate these local-only fields.
+	grokText       *GrokTextTurn
+	grokTextBinary string
 }
 
 type ConversationFile struct {
@@ -464,6 +468,9 @@ func (p *ConversationProcessPool) start(ctx context.Context, root, workspace str
 	if req.Command == nil || len(req.Command.Argv) == 0 {
 		return ConversationProcessResult{}, fmt.Errorf("missing conversation command")
 	}
+	if req.Command.Provider == "grok" && req.grokText == nil {
+		return ConversationProcessResult{}, fmt.Errorf("Grok requires the typed text transport")
+	}
 	id := req.ID
 	if id == "" {
 		id, err = NewConversationProcessID()
@@ -596,6 +603,11 @@ func (p *ConversationProcessPool) start(ctx context.Context, root, workspace str
 	}
 	if err = ValidateConversationRoot(root); err != nil {
 		return ConversationProcessResult{}, err
+	}
+	if req.grokText != nil {
+		started = true
+		go runConversationGrokText(procCtx, cancel, proc, req.grokTextBinary, *req.grokText, finish)
+		return ConversationProcessResult{Root: root, ID: id}, nil
 	}
 	for _, dir := range []string{"home/tmp", "ws"} {
 		if err = os.MkdirAll(filepath.Join(root, dir), 0700); err != nil {
