@@ -107,3 +107,58 @@ func TestRunGrokTextTurnCancelsProcess(t *testing.T) {
 		t.Fatalf("cancel failed: %v", err)
 	}
 }
+
+// The native journal is bound to cwd, not just the session UUID.
+func TestRunGrokTextTurnKeepsWorkingDirectoryAcrossResume(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, ".loopforge-grok-account", ".grok"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "grok")
+	script := `#!/bin/sh
+set -eu
+case "$*" in
+  *"--session-id"*) printf '%s' "$PWD" > "$HOME/test-cwd";;
+  *"--resume"*) test "$PWD" = "$(cat "$HOME/test-cwd")";;
+  *) exit 3;;
+esac
+printf '%s\n' '{"type":"system","subtype":"init","apiKeySource":"oauth","model":"grok-4.7","session_id":"` + grokTestSession + `","permissionMode":"dontAsk","tools":[],"mcp_servers":[]}' '{"type":"result","subtype":"success","session_id":"` + grokTestSession + `","is_error":false,"result":"hello"}'
+`
+	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, resume := range []bool{false, true} {
+		if err := RunGrokTextTurn(t.Context(), bin, GrokTextTurn{Model: "grok-4.7", SessionID: grokTestSession, Prompt: "hello", Resume: resume}, nil); err != nil {
+			t.Fatalf("resume=%v: %v", resume, err)
+		}
+	}
+}
+
+func TestGrokTextResumeRejectsMissingOrForeignSessionDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	profile := filepath.Join(home, ".loopforge-grok-account")
+	if err := os.MkdirAll(filepath.Join(profile, ".grok"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "grok")
+	marker := filepath.Join(home, "started")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ntouch '"+marker+"'\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	turn := GrokTextTurn{Model: "grok-4.7", SessionID: grokTestSession, Prompt: "hello", Resume: true}
+	if err := RunGrokTextTurn(t.Context(), bin, turn, nil); err == nil {
+		t.Fatal("missing native session accepted")
+	}
+	sessionDir := filepath.Join(profile, "loopforge-text-sessions", grokTestSession)
+	if err := os.Symlink(t.TempDir(), sessionDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunGrokTextTurn(t.Context(), bin, turn, nil); err == nil {
+		t.Fatal("symlink session accepted")
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("invalid session reached executable")
+	}
+}

@@ -72,6 +72,34 @@ func RunGrokTextTurn(ctx context.Context, binary string, turn GrokTextTurn, sink
 			return errors.New("Grok account profile is not owned by the Runner user")
 		}
 	}
+	// Grok journals are scoped to a working directory as well as a UUID.
+	// Keep only a private, empty directory for each native session. Prompt
+	// files and leader sockets remain per-turn temporary assets.
+	sessions := filepath.Join(profile, "loopforge-text-sessions")
+	if err := os.Mkdir(sessions, 0700); err != nil && !os.IsExist(err) {
+		return errors.New("Cannot prepare Grok session directory")
+	}
+	if err := grokPrivateDirectory(sessions); err != nil {
+		return err
+	}
+	cwd := filepath.Join(sessions, turn.SessionID)
+	if !turn.Resume {
+		if err := os.Mkdir(cwd, 0700); err != nil {
+			return errors.New("Cannot allocate a fresh Grok session directory")
+		}
+	}
+	if err := grokPrivateDirectory(cwd); err != nil {
+		return err
+	}
+	lock, err := os.Open(cwd)
+	if err != nil {
+		return errors.New("Cannot open Grok session directory")
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return errors.New("Grok session is already running")
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 	scratch, err := os.MkdirTemp("", "lf-grok-text-")
 	if err != nil {
 		return errors.New("Cannot prepare Grok text turn")
@@ -83,7 +111,7 @@ func RunGrokTextTurn(ctx context.Context, binary string, turn GrokTextTurn, sink
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, grokTextArgs(turn, scratch)...)
-	cmd.Dir = scratch
+	cmd.Dir = cwd
 	cmd.Env = []string{"HOME=" + profile, "GROK_HOME=" + filepath.Join(profile, ".grok"), "PATH=" + os.Getenv("PATH"), "TMPDIR=" + scratch, "LANG=C.UTF-8", "CI=1", "NO_COLOR=1", "GROK_DISABLE_AUTOUPDATER=1"}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
@@ -113,6 +141,17 @@ func RunGrokTextTurn(ctx context.Context, binary string, turn GrokTextTurn, sink
 		return errors.New("Grok CLI exited unsuccessfully; check account and model access")
 	}
 	return protocol.finish()
+}
+
+func grokPrivateDirectory(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return errors.New("Grok session directory is missing or not private")
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); !ok || stat.Uid != uint32(os.Geteuid()) {
+		return errors.New("Grok session directory is not owned by the Runner user")
+	}
+	return nil
 }
 
 type grokTextProtocol struct {
