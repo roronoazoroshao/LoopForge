@@ -31,7 +31,7 @@ func (p *ConversationProcessPool) StartGrokText(ctx context.Context, root, id, b
 	req := ConversationProcessRequest{
 		Operation: "start", ID: id,
 		Command:  &ConversationCommand{Provider: "grok", Argv: []string{"grok"}},
-		grokText: &turn, grokTextBinary: binary,
+		GrokText: &turn, grokTextBinary: binary,
 	}
 	return p.start(ctx, root, "", nil, req, nil)
 }

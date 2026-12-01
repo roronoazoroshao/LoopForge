@@ -22,10 +22,20 @@ import (
 // It does not accept tools, a workspace, MCP settings, credential values or
 // executable arguments from the platform.
 type GrokTextTurn struct {
-	Model     string
-	SessionID string
-	Prompt    string
-	Resume    bool
+	Model        string
+	SessionID    string
+	SystemPrompt string
+	Prompt       string
+	Resume       bool
+}
+
+// GrokTextExecution binds an API-side native chat turn to a fixed model and
+// stable native session. It never carries arbitrary command-line options.
+type GrokTextExecution struct {
+	Model        string
+	SessionID    string
+	SystemPrompt string
+	Resume       bool
 }
 
 const grokTextToolDenyList = "run_terminal_command,read_file,search_replace,list_dir,grep,todo_write,search_tool,use_tool,send_feedback,write,exit_plan_mode,ask_user_question,image_gen,image_edit,image_to_video,reference_to_video,Delete,glob"
@@ -34,7 +44,9 @@ var grokTextModelID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
 var grokTextSessionID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 func (t GrokTextTurn) valid() bool {
-	return grokTextModelID.MatchString(t.Model) && t.Model != "default" && grokTextSessionID.MatchString(t.SessionID) && strings.TrimSpace(t.Prompt) != "" && len(t.Prompt) <= 8<<20
+	return grokTextModelID.MatchString(t.Model) && t.Model != "default" && grokTextSessionID.MatchString(t.SessionID) &&
+		strings.TrimSpace(t.Prompt) != "" && len(t.Prompt) <= 8<<20 &&
+		len(t.SystemPrompt) <= 256<<10 && !strings.ContainsRune(t.Prompt, '\x00') && !strings.ContainsRune(t.SystemPrompt, '\x00')
 }
 
 func grokTextArgs(t GrokTextTurn, scratch string) []string {
@@ -45,10 +57,14 @@ func grokTextArgs(t GrokTextTurn, scratch string) []string {
 	// The unified 2.0.6 build advertises native names, not Claude aliases.
 	// --tools "" alone does not disable its tools. Require both the explicit
 	// removal and deny-all, then verify the actual capability frame.
-	return []string{"--permission-mode", "dontAsk", "--sandbox", "strict", "--disallowed-tools", grokTextToolDenyList,
+	args := []string{"--permission-mode", "dontAsk", "--sandbox", "strict", "--disallowed-tools", grokTextToolDenyList,
 		"--deny", "*", "--deny", "MCPTool(*)", "--disable-web-search", "--no-subagents", "--no-memory", "--no-plan", "--max-turns", "1",
 		"--model", t.Model, "--output-format", "streaming-messages-json", sessionFlag, t.SessionID,
 		"--leader-socket", filepath.Join(scratch, "leader.sock"), "--prompt-file", filepath.Join(scratch, "prompt.txt")}
+	if strings.TrimSpace(t.SystemPrompt) != "" {
+		args = append(args, "--system-prompt-file", filepath.Join(scratch, "system.txt"))
+	}
+	return args
 }
 
 // RunGrokTextTurn uses the owner's opted-in profile, without copying it into
@@ -107,6 +123,11 @@ func RunGrokTextTurn(ctx context.Context, binary string, turn GrokTextTurn, sink
 	defer os.RemoveAll(scratch)
 	if err = os.WriteFile(filepath.Join(scratch, "prompt.txt"), []byte(turn.Prompt), 0600); err != nil {
 		return errors.New("Cannot prepare Grok prompt")
+	}
+	if strings.TrimSpace(turn.SystemPrompt) != "" {
+		if err = os.WriteFile(filepath.Join(scratch, "system.txt"), []byte(turn.SystemPrompt), 0600); err != nil {
+			return errors.New("Cannot prepare Grok system prompt")
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()

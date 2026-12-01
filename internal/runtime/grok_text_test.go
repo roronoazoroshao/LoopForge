@@ -83,7 +83,7 @@ printf '%s\n' '{"type":"system","subtype":"init","apiKeySource":"oauth","model":
 		t.Fatal(err)
 	}
 	var lines []string
-	err := RunGrokTextTurn(t.Context(), bin, GrokTextTurn{Model: "grok-4.7", SessionID: grokTestSession, Prompt: "hello --always-approve"}, func(e domain.TelemetryEvent) { lines = append(lines, e.Message) })
+	err := RunGrokTextTurn(t.Context(), bin, GrokTextTurn{Model: "grok-4.7", SessionID: grokTestSession, SystemPrompt: "You are LoopForge.", Prompt: "hello --always-approve"}, func(e domain.TelemetryEvent) { lines = append(lines, e.Message) })
 	if err != nil || !strings.Contains(strings.Join(lines, "\n"), `"result":"hello"`) {
 		t.Fatalf("run failed: %v %v", err, lines)
 	}
@@ -160,5 +160,18 @@ func TestGrokTextResumeRejectsMissingOrForeignSessionDirectory(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("invalid session reached executable")
+	}
+}
+
+func TestGrokTextTransportVersionGate(t *testing.T) {
+	for _, version := range []string{"grok 2.0.6 (build)", "grok 2.1.0", "grok 3.0.0"} {
+		if !GrokTextTransportSupported(version) {
+			t.Errorf("supported version %q rejected", version)
+		}
+	}
+	for _, version := range []string{"", "grok 2.0.5", "grok 1.9.99", "grok unknown", "grok 2.0.6-beta"} {
+		if GrokTextTransportSupported(version) {
+			t.Errorf("unverified version %q accepted", version)
+		}
 	}
 }

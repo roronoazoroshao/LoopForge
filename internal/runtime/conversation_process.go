@@ -46,6 +46,7 @@ type ConversationProcessRequest struct {
 	SourceRoot string               `json:"sourceRoot,omitempty"`
 	Files      []ConversationFile   `json:"files,omitempty"`
 	Command    *ConversationCommand `json:"command,omitempty"`
+	GrokText   *GrokTextTurn        `json:"grokText,omitempty"`
 	Data       string               `json:"data,omitempty"`
 	EOF        bool                 `json:"eof,omitempty"`
 	After      int64                `json:"after,omitempty"`
@@ -54,8 +55,7 @@ type ConversationProcessRequest struct {
 
 	ReportVersion bool `json:"reportVersion,omitempty"`
 
-	// Only StartGrokText can populate these local-only fields.
-	grokText       *GrokTextTurn
+	// The binary path is resolved locally by the Runner and never serialized.
 	grokTextBinary string
 }
 
@@ -465,10 +465,15 @@ func (p *ConversationProcessPool) reapProcessAfter(id string, proc *conversation
 }
 
 func (p *ConversationProcessPool) start(ctx context.Context, root, workspace string, spec *domain.RunnerSandboxSpec, req ConversationProcessRequest, forward ConversationToolForward, factories ...ConversationSandboxFactory) (result ConversationProcessResult, err error) {
-	if req.Command == nil || len(req.Command.Argv) == 0 {
+	if req.GrokText != nil {
+		if req.Command != nil && req.Command.Provider != "grok" {
+			return ConversationProcessResult{}, fmt.Errorf("Grok text cannot be combined with another provider")
+		}
+		req.Command = &ConversationCommand{Provider: "grok", Argv: []string{req.grokTextBinary}}
+	} else if req.Command == nil || len(req.Command.Argv) == 0 {
 		return ConversationProcessResult{}, fmt.Errorf("missing conversation command")
 	}
-	if req.Command.Provider == "grok" && req.grokText == nil {
+	if req.Command.Provider == "grok" && req.GrokText == nil {
 		return ConversationProcessResult{}, fmt.Errorf("Grok requires the typed text transport")
 	}
 	id := req.ID
@@ -604,9 +609,9 @@ func (p *ConversationProcessPool) start(ctx context.Context, root, workspace str
 	if err = ValidateConversationRoot(root); err != nil {
 		return ConversationProcessResult{}, err
 	}
-	if req.grokText != nil {
+	if req.GrokText != nil {
 		started = true
-		go runConversationGrokText(procCtx, cancel, proc, req.grokTextBinary, *req.grokText, finish)
+		go runConversationGrokText(procCtx, cancel, proc, req.grokTextBinary, *req.GrokText, finish)
 		return ConversationProcessResult{Root: root, ID: id}, nil
 	}
 	for _, dir := range []string{"home/tmp", "ws"} {
