@@ -23,7 +23,12 @@ const (
 	acpTerminalTimeLimit     = 90 * time.Second
 )
 
-var ErrACPTerminalDenied = errors.New("ACP terminal request denied")
+var (
+	ErrACPTerminalDenied = errors.New("ACP terminal request denied")
+	// The caller must quarantine the Runner workspace lease if a sandbox's
+	// destruction cannot be verified. Do not retry on the same lease.
+	ErrACPTerminalCleanup = errors.New("ACP terminal teardown could not be verified")
+)
 
 // An executor receives only a typed command and a relative working directory.
 // It must isolate credentials, filesystem, process and network access, bound
@@ -38,6 +43,8 @@ type ACPTerminalBroker struct {
 	entries              map[string]*acpTerminal
 	calls                int
 	closed               bool
+	poisoned             bool
+	closeDone            chan struct{}
 }
 
 type acpTerminal struct {
@@ -45,6 +52,7 @@ type acpTerminal struct {
 	output    []byte
 	limit     int
 	truncated bool
+	fatal     error
 	code      int
 	done      chan struct{}
 	cancel    context.CancelFunc
@@ -77,7 +85,7 @@ func newACPTerminalBroker(fsb *ACPWorkspaceFileBroker, execute ACPTerminalExecut
 	if err != nil {
 		return nil, ErrACPTerminalDenied
 	}
-	return &ACPTerminalBroker{workspace: workspace, agentRoot: fsb.agentRoot, sessionID: fsb.sessionID, execute: execute, entries: make(map[string]*acpTerminal)}, nil
+	return &ACPTerminalBroker{workspace: workspace, agentRoot: fsb.agentRoot, sessionID: fsb.sessionID, execute: execute, entries: make(map[string]*acpTerminal), closeDone: make(chan struct{})}, nil
 }
 
 // Active remains true until release, including a completed terminal still
@@ -85,14 +93,22 @@ func newACPTerminalBroker(fsb *ACPWorkspaceFileBroker, execute ACPTerminalExecut
 func (b *ACPTerminalBroker) Active() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return len(b.entries) > 0
+	return b.closed || b.poisoned || len(b.entries) > 0
 }
 
-func (b *ACPTerminalBroker) Close() {
+func (b *ACPTerminalBroker) Close() error {
 	b.mu.Lock()
 	if b.closed {
+		done := b.closeDone
 		b.mu.Unlock()
-		return
+		<-done
+		b.mu.Lock()
+		poisoned := b.poisoned
+		b.mu.Unlock()
+		if poisoned {
+			return ErrACPTerminalCleanup
+		}
+		return nil
 	}
 	b.closed = true
 	var entries []*acpTerminal
@@ -106,6 +122,13 @@ func (b *ACPTerminalBroker) Close() {
 		<-t.done
 	}
 	_ = b.workspace.Close()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	close(b.closeDone)
+	if b.poisoned {
+		return ErrACPTerminalCleanup
+	}
+	return nil
 }
 
 func (t *acpTerminal) Write(p []byte) (int, error) {
@@ -204,7 +227,7 @@ func (b *ACPTerminalBroker) Handle(ctx context.Context, method string, raw json.
 		}
 		id := hex.EncodeToString(idBytes)
 		b.mu.Lock()
-		if b.closed || len(b.entries) != 0 || b.calls >= acpTerminalMaxCalls {
+		if b.closed || b.poisoned || len(b.entries) != 0 || b.calls >= acpTerminalMaxCalls {
 			b.mu.Unlock()
 			return nil, ErrACPTerminalDenied
 		}
@@ -217,6 +240,14 @@ func (b *ACPTerminalBroker) Handle(ctx context.Context, method string, raw json.
 			defer close(t.done)
 			defer cancel()
 			code, err := b.execute(runCtx, b.workspace, cwd, req.Command, t)
+			if errors.Is(err, ErrACPTerminalCleanup) {
+				b.mu.Lock()
+				b.poisoned = true
+				b.mu.Unlock()
+				t.mu.Lock()
+				t.fatal = ErrACPTerminalCleanup
+				t.mu.Unlock()
+			}
 			if err != nil || code < 0 {
 				code = 1
 				_, _ = io.WriteString(t, "\nACP terminal execution unavailable or cancelled\n")
@@ -251,10 +282,16 @@ func (b *ACPTerminalBroker) Handle(ctx context.Context, method string, raw json.
 		}
 		t.mu.Lock()
 		defer t.mu.Unlock()
+		if t.fatal != nil {
+			return nil, t.fatal
+		}
 		return map[string]any{"exitCode": t.code}, nil
 	case "terminal/output":
 		t.mu.Lock()
 		defer t.mu.Unlock()
+		if t.fatal != nil {
+			return nil, t.fatal
+		}
 		result := map[string]any{"output": strings.ToValidUTF8(string(t.output), "\uFFFD"), "truncated": t.truncated}
 		select {
 		case <-t.done:
@@ -270,6 +307,12 @@ func (b *ACPTerminalBroker) Handle(ctx context.Context, method string, raw json.
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-t.done:
+		}
+		t.mu.Lock()
+		fatal := t.fatal
+		t.mu.Unlock()
+		if fatal != nil {
+			return nil, fatal
 		}
 		if method == "terminal/release" {
 			b.mu.Lock()

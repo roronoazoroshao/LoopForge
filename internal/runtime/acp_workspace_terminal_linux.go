@@ -189,12 +189,74 @@ func acpTerminalProcessLimit() (string, error) {
 	return limit + ":" + limit, nil
 }
 
+// A cgroup may disappear after collection; otherwise its kernel-populated
+// flag must be present exactly once and equal zero. Missing/inaccessible
+// metadata for an existing group is not evidence of teardown.
+func acpTerminalScopeEmpty(scope string) bool {
+	data, err := os.ReadFile(filepath.Join(scope, "cgroup.events"))
+	if errors.Is(err, os.ErrNotExist) {
+		_, scopeErr := os.Stat(scope)
+		parent, parentErr := os.Stat(filepath.Dir(scope))
+		return errors.Is(scopeErr, os.ErrNotExist) && parentErr == nil && parent.IsDir()
+	}
+	if err != nil {
+		return false
+	}
+	found := false
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || fields[0] != "populated" {
+			continue
+		}
+		if found || len(fields) != 2 || fields[1] != "0" {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+func acpTerminalScopePath(ctx context.Context, env []string, unit string) (string, error) {
+	cmd := exec.CommandContext(ctx, "/usr/bin/systemctl", "--user", "show", "app.slice", "--property=ControlGroup", "--value")
+	cmd.Env = env
+	out, err := cmd.Output()
+	expected := "/user.slice/user-" + strconv.Itoa(os.Getuid()) + ".slice/user@" + strconv.Itoa(os.Getuid()) + ".service/app.slice"
+	if err != nil || strings.TrimSpace(string(out)) != expected {
+		return "", ErrACPTerminalDenied
+	}
+	path := filepath.Join(expected, unit)
+	info, err := os.Stat(filepath.Join("/sys/fs/cgroup", strings.TrimPrefix(expected, "/")))
+	if err != nil || !info.IsDir() {
+		return "", ErrACPTerminalDenied
+	}
+	return path, nil
+}
+
+func acpTerminalStopScope(env []string, unit, path string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stop := exec.CommandContext(ctx, "/usr/bin/systemctl", "--user", "stop", unit)
+	stop.Env = env
+	_ = stop.Run()
+	dir := filepath.Join("/sys/fs/cgroup", strings.TrimPrefix(path, "/"))
+	for {
+		if acpTerminalScopeEmpty(dir) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ErrACPTerminalCleanup
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
 // RunACPWorkspaceTerminal runs a fresh, network-isolated Linux command on a
-// bounded sanitized snapshot. The agent's OAuth HOME, project credentials,
+// bounded sanitized snapshot. The agent's OAuth HOME,
 // hidden files, host workspace, symlinks and hardlinked inodes are never
 // mounted. Commands may create scratch/build outputs, but durable source
 // edits must go through the session-bound ACP filesystem broker.
-func RunACPWorkspaceTerminal(ctx context.Context, workspace *os.Root, cwd, command string, output io.Writer) (int, error) {
+func RunACPWorkspaceTerminal(ctx context.Context, workspace *os.Root, cwd, command string, output io.Writer) (exitCode int, runErr error) {
 	if os.Geteuid() == 0 || output == nil || workspace == nil || filepath.IsAbs(cwd) || (cwd != "." && !fs.ValidPath(cwd)) || len(command) > 32<<10 || strings.TrimSpace(command) == "" || strings.ContainsRune(command, 0) {
 		return -1, ErrACPTerminalDenied
 	}
@@ -240,12 +302,18 @@ func RunACPWorkspaceTerminal(ctx context.Context, workspace *os.Root, cwd, comma
 	unit := "lf-acp-terminal-" + hex.EncodeToString(random[:]) + ".scope"
 	userRuntime := "/run/user/" + strconv.Itoa(os.Getuid())
 	env := []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "XDG_RUNTIME_DIR=" + userRuntime, "DBUS_SESSION_BUS_ADDRESS=unix:path=" + userRuntime + "/bus"}
+	scopePath, err := acpTerminalScopePath(ctx, env, unit)
+	if err != nil {
+		return -1, err
+	}
 	// Require aggregate cgroup limits, not only per-process rlimits. The
 	// fixed host-side bootstrap checks the actual cgroup before bwrap
 	// executes anything supplied by the agent.
 	const verifyCgroup = `set -eu
+expected="$1"
+shift
 p=$(sed -n 's/^0:://p' /proc/self/cgroup)
-test -n "$p" && test "$p" != /
+test "$p" = "$expected"
 cg="/sys/fs/cgroup$p"
 test "$(cat "$cg/memory.max")" = 536870912
 test "$(cat "$cg/memory.swap.max")" = 0
@@ -253,18 +321,16 @@ test "$(cat "$cg/pids.max")" = 64
 read quota period < "$cg/cpu.max"
 test "$quota" -gt 0 && test "$quota" -le "$period"
 exec "$@"`
-	scopeArgs := []string{"--user", "--scope", "--quiet", "--collect", "--unit=" + unit,
+	scopeArgs := []string{"--user", "--scope", "--quiet", "--collect", "--unit=" + unit, "--slice=app.slice",
 		"--property=MemoryMax=512M", "--property=MemorySwapMax=0", "--property=TasksMax=64", "--property=CPUQuota=100%",
-		"/usr/bin/sh", "-c", verifyCgroup, "lf-acp-cgroup", "/usr/bin/prlimit"}
+		"/usr/bin/sh", "-c", verifyCgroup, "lf-acp-cgroup", scopePath, "/usr/bin/prlimit"}
 	scopeArgs = append(scopeArgs, args...)
 	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", scopeArgs...)
 	cmd.Env = env
 	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		stop := exec.CommandContext(stopCtx, "/usr/bin/systemctl", "--user", "stop", unit)
-		stop.Env = env
-		_ = stop.Run()
+		if err := acpTerminalStopScope(env, unit, scopePath); err != nil {
+			exitCode, runErr = -1, err
+		}
 	}()
 	cmd.Dir = "/"
 	cmd.Stdout = output

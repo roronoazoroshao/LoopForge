@@ -190,3 +190,69 @@ func TestACPTerminalBrokerPinsRoot(t *testing.T) {
 		t.Fatalf("root swapped: %v", got)
 	}
 }
+
+func TestACPTerminalCleanupFailurePoisonsBroker(t *testing.T) {
+	b, err := NewACPTerminalBroker(t.TempDir(), t.TempDir(), "session", func(context.Context, *os.Root, string, string, io.Writer) (int, error) {
+		return -1, ErrACPTerminalCleanup
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := acpTermCall(t, b, "terminal/create", map[string]any{"sessionId": "session", "command": "test"})["terminalId"]
+	ref, _ := json.Marshal(map[string]any{"sessionId": "session", "terminalId": id})
+	if _, err := b.Handle(context.Background(), "terminal/wait_for_exit", ref); err != ErrACPTerminalCleanup {
+		t.Fatalf("cleanup failure was not propagated: %v", err)
+	}
+	if _, err := b.Handle(context.Background(), "terminal/release", ref); err != ErrACPTerminalCleanup {
+		t.Fatalf("unsafe release: %v", err)
+	}
+	if !b.Active() {
+		t.Fatal("filesystem operations unblocked after unresolved teardown")
+	}
+	newReq, _ := json.Marshal(map[string]any{"sessionId": "session", "command": "test"})
+	if _, err := b.Handle(context.Background(), "terminal/create", newReq); err == nil {
+		t.Fatal("accepted new terminal after unresolved teardown")
+	}
+	if err := b.Close(); err != ErrACPTerminalCleanup {
+		t.Fatalf("cleanup failure did not reach caller: %v", err)
+	}
+}
+
+func TestACPTerminalConcurrentCloseWaitsForTeardown(t *testing.T) {
+	started, stopping, finish := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	b, err := NewACPTerminalBroker(t.TempDir(), t.TempDir(), "session", func(ctx context.Context, _ *os.Root, _, _ string, _ io.Writer) (int, error) {
+		close(started)
+		<-ctx.Done()
+		close(stopping)
+		<-finish
+		return -1, ErrACPTerminalCleanup
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acpTermCall(t, b, "terminal/create", map[string]any{"sessionId": "session", "command": "test"})
+	<-started
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- b.Close() }()
+	<-stopping
+	go func() { second <- b.Close() }()
+	select {
+	case err := <-second:
+		close(finish)
+		<-first
+		t.Fatalf("second close returned before teardown: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if !b.Active() {
+		close(finish)
+		<-first
+		t.Fatal("filesystem unblocked while closing")
+	}
+	close(finish)
+	if err := <-first; err != ErrACPTerminalCleanup {
+		t.Fatal(err)
+	}
+	if err := <-second; err != ErrACPTerminalCleanup {
+		t.Fatal(err)
+	}
+}

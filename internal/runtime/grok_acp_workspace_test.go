@@ -194,3 +194,26 @@ func TestGrokACPProtocolCanKillWhileWaiting(t *testing.T) {
 		t.Fatal("protocol did not finish")
 	}
 }
+
+func TestGrokACPProtocolPropagatesFatalTeardown(t *testing.T) {
+	frames := []string{
+		`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`,
+		`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"native-session","models":{"currentModelId":"grok-4.7"}}}`,
+		`{"jsonrpc":"2.0","id":"term","method":"terminal/create","params":{"sessionId":"native-session","command":"printf test"}}`,
+		`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}`,
+		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}`,
+	}
+	turn := GrokWorkspaceTurn{Model: "grok-4.7", SessionID: "12345678-1234-1234-1234-123456789abc", Prompt: "test"}
+	var events []domain.TelemetryEvent
+	err := runGrokACPProtocol(context.Background(), strings.NewReader(strings.Join(frames, "\n")+"\n"), io.Discard, t.TempDir(), t.TempDir(), turn, "", nil, func(context.Context, *os.Root, string, string, io.Writer) (int, error) {
+		return -1, ErrACPTerminalCleanup
+	}, func(ev domain.TelemetryEvent) { events = append(events, ev) })
+	if err != ErrACPTerminalCleanup {
+		t.Fatalf("unverified teardown was not propagated to launcher: %v", err)
+	}
+	for _, ev := range events {
+		if strings.Contains(ev.Message, `"type":"result"`) {
+			t.Fatal("success result emitted before teardown verified")
+		}
+	}
+}

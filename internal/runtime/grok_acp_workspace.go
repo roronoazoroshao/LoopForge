@@ -42,7 +42,7 @@ type grokACPFrame struct {
 	Error   json.RawMessage `json:"error"`
 }
 
-func runGrokACPProtocol(ctx context.Context, in io.Reader, out io.Writer, workspace, agentRoot string, turn GrokWorkspaceTurn, resumeID string, persist func(string) error, execute ACPTerminalExecutor, sink EventSink) error {
+func runGrokACPProtocol(ctx context.Context, in io.Reader, out io.Writer, workspace, agentRoot string, turn GrokWorkspaceTurn, resumeID string, persist func(string) error, execute ACPTerminalExecutor, sink EventSink) (turnErr error) {
 	// System policy requires a verified launcher; do not silently ignore it.
 	if !turn.valid() || turn.SystemPrompt != "" || execute == nil || (turn.Resume && !grokACPNativeSession.MatchString(resumeID)) || (!turn.Resume && resumeID != "") {
 		return errGrokACPProtocol
@@ -112,7 +112,9 @@ func runGrokACPProtocol(ctx context.Context, in io.Reader, out io.Writer, worksp
 	var terminal *ACPTerminalBroker
 	defer func() {
 		if terminal != nil {
-			terminal.Close()
+			if err := terminal.Close(); err != nil {
+				turnErr = err
+			}
 		}
 		if fsb != nil {
 			_ = fsb.Close()
@@ -295,6 +297,15 @@ func runGrokACPProtocol(ctx context.Context, in io.Reader, out io.Writer, worksp
 			}
 			if json.Unmarshal(frame.Result, &result) != nil || result.StopReason != "end_turn" || strings.TrimSpace(answer.String()) == "" {
 				return fmt.Errorf("%w: turn did not complete", errGrokACPProtocol)
+			}
+			// Never publish a successful turn while terminal shutdown is
+			// unresolved. Close is idempotent and returns a fatal lease error.
+			if terminal != nil {
+				err := terminal.Close()
+				terminal = nil
+				if err != nil {
+					return err
+				}
 			}
 			emit(stream.Result(answer.String(), false))
 			return nil

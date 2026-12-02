@@ -274,31 +274,11 @@ func (b *ACPWorkspaceFileBroker) readFile(path string) (string, os.FileInfo, err
 }
 
 func readACPFileAt(parent *os.File, name string) (string, os.FileInfo, error) {
-	fd := int(parent.Fd())
-	var before unix.Stat_t
-	err := unix.Fstatat(fd, name, &before, unix.AT_SYMLINK_NOFOLLOW)
-	if errors.Is(err, unix.ENOENT) {
-		return "", nil, ErrACPWorkspaceFileNotFound
-	}
-	if err != nil || before.Mode&unix.S_IFMT != unix.S_IFREG || before.Size > acpWorkspaceMaxText || before.Nlink != 1 {
-		return "", nil, ErrACPWorkspaceDenied
-	}
-	// No-follow final component, nonblocking open to avoid a raced FIFO,
-	// and compare the opened inode before reading a single byte.
-	readFD, err := unix.Openat(fd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	f, opened, err := openACPRegularFileAt(parent, name)
 	if err != nil {
-		return "", nil, ErrACPWorkspaceDenied
+		return "", nil, err
 	}
-	f := os.NewFile(uintptr(readFD), name)
 	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil || !acpPlainFile(opened) || !acpWorkspaceSameMount(parent, f) {
-		return "", nil, ErrACPWorkspaceDenied
-	}
-	stat := opened.Sys().(*syscall.Stat_t)
-	if uint64(stat.Dev) != uint64(before.Dev) || uint64(stat.Ino) != uint64(before.Ino) {
-		return "", nil, ErrACPWorkspaceDenied
-	}
 	data, err := io.ReadAll(io.LimitReader(f, acpWorkspaceMaxText+1))
 	if err != nil || !acpWorkspaceText(string(data)) {
 		return "", nil, ErrACPWorkspaceDenied
