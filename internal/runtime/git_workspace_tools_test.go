@@ -436,6 +436,7 @@ func TestDockerGitToolsRefreshAfterLegacyContainerBecomesIdle(t *testing.T) {
 }
 
 func TestDockerGitToolsRefreshesMappedMacUser(t *testing.T) {
+	t.Setenv("AGENTFLOW_MAC_DOCKER_SSH_RELAY", "1")
 	user := macDockerMappedUser()
 	if user == "" {
 		t.Skip("requires a non-root macOS Runner")
@@ -446,7 +447,7 @@ func TestDockerGitToolsRefreshesMappedMacUser(t *testing.T) {
 	workspace := filepath.Join(root, "workspace")
 	sandbox, err := OpenRemoteSandbox(ctx, "mac-git-user-"+filepath.Base(root), workspace,
 		domain.SandboxProfile{Driver: domain.SandboxDriverDocker, ReadOnlyRootFS: true},
-		SandboxRequirements{}, SandboxResources{Dockerfile: domain.DockerfileDefinition{Content: IsolatedDockerfile}})
+		SandboxRequirements{SinglePrincipalGitSSH: true}, SandboxResources{Dockerfile: domain.DockerfileDefinition{Content: IsolatedDockerfile}})
 	if err != nil {
 		t.Fatal(err)
 	}

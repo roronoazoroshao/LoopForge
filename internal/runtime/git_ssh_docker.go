@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"time"
 
@@ -22,7 +23,25 @@ type dockerGitSSHRelay struct {
 	optional bool
 }
 
+// Enable only after real acceptance on the operator's macOS Docker setup.
+func macDockerSSHRelayEnabled() bool {
+	return os.Getenv("AGENTFLOW_MAC_DOCKER_SSH_RELAY") == "1"
+}
+
+func (s *dockerSandbox) gitSSHRelayPolicyError() error {
+	if !s.requirements.SinglePrincipalGitSSH || s.profile.Privileged || s.requirements.ConversationRoot != "" {
+		return errors.New("Docker Git SSH relay requires a non-privileged single-principal task sandbox")
+	}
+	if !macDockerSSHRelayEnabled() {
+		return errors.New("macOS Docker Git SSH relay is disabled; use HTTPS or a native sandbox")
+	}
+	return nil
+}
+
 func (s *dockerSandbox) startGitSSHRelay(ctx context.Context, relay *dockerGitSSHRelay) (func(), error) {
+	if err := s.gitSSHRelayPolicyError(); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	root := s.gitToolsRoot
 	s.mu.Unlock()

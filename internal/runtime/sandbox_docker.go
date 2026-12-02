@@ -1015,7 +1015,10 @@ func (s *dockerSandbox) start(ctx context.Context, mode dockerStartMode) error {
 	}
 	recreate := mode == dockerStartRecreate
 	hasGitTools := false
-	mappedUser := macDockerMappedUser()
+	mappedUser := ""
+	if s.gitSSHRelayPolicyError() == nil {
+		mappedUser = macDockerMappedUser()
+	}
 	userReady := true
 	if container != nil {
 		if !dockerBindMatchesWorkspace(container.source, workspace) {

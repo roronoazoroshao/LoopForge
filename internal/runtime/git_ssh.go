@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -28,8 +29,30 @@ func bindCommandGitSSH(ctx context.Context, sandbox Sandbox, workspace string, c
 }
 
 func bindSandboxGitSSH(ctx context.Context, sandbox Sandbox, workspace string, command *CommandSpec, keys map[string]string, byHost bool) (func(), error) {
+	return bindSandboxGitSSHOnPlatform(ctx, sandbox, workspace, command, keys, byHost, goruntime.GOOS)
+}
+
+// Explicit platform input keeps the Mac-specific binding policy covered on Linux CI.
+func bindSandboxGitSSHOnPlatform(ctx context.Context, sandbox Sandbox, workspace string, command *CommandSpec, keys map[string]string, byHost bool, goos string) (func(), error) {
 	if len(keys) == 0 {
 		return func() {}, nil
+	}
+	if sandboxDriver(sandbox) == "docker" && goos == "darwin" {
+		docker, ok := unwrapSandbox(sandbox).(*dockerSandbox)
+		var policyErr error
+		if !ok || command.NetworkIsolated {
+			policyErr = fmt.Errorf("Docker Git SSH relay requires a single-principal task sandbox")
+		} else {
+			policyErr = docker.gitSSHRelayPolicyError()
+		}
+		if policyErr != nil {
+			if !byHost {
+				return nil, policyErr
+			}
+			command.environment = mergeEnvironmentMaps(command.environment, map[string]string{"GIT_ALLOW_PROTOCOL": gitwork.AllowedProtocols})
+			workspaceGitSSHUnavailable(command.environment, policyErr)
+			return func() {}, nil
+		}
 	}
 	root, err := EnsureControlDirectory(filepath.Clean(workspace), "runtime")
 	if err != nil {
@@ -39,7 +62,7 @@ func bindSandboxGitSSH(ctx context.Context, sandbox Sandbox, workspace string, c
 	var relay *dockerGitSSHRelay
 	if sandboxDriver(sandbox) == "docker" {
 		opts.ClientRoot = mcpCallGuestPath("")
-		if goruntime.GOOS == "darwin" {
+		if goos == "darwin" {
 			// A macOS socket on the workspace bind mount cannot be used
 			// from a Linux VM. The Docker exec owns an in-container socket.
 			relay = &dockerGitSSHRelay{dir: "/tmp/lf-git-ssh-" + rand.Text(), optional: byHost}

@@ -28,6 +28,7 @@ func TestMacDockerGitSSHRelayOnLiveDaemon(t *testing.T) {
 		t.Fatal("set AGENTFLOW_ISOLATED_IMAGE to a local image with Git and OpenSSH")
 	}
 	t.Setenv("AGENTFLOW_DOCKER_NETWORK", "")
+	t.Setenv("AGENTFLOW_MAC_DOCKER_SSH_RELAY", "1")
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	if output, err := exec.CommandContext(ctx, "docker", "image", "inspect", image).CombinedOutput(); err != nil {
@@ -70,7 +71,21 @@ func TestMacDockerGitSSHRelayOnLiveDaemon(t *testing.T) {
 	profile := domain.SandboxProfile{Driver: domain.SandboxDriverDocker, ReadOnlyRootFS: true}
 	resources := runtime.SandboxResources{Dockerfile: domain.DockerfileDefinition{Content: runtime.IsolatedDockerfile}}
 	id := fmt.Sprintf("mac-docker-git-%d", time.Now().UnixNano())
-	sandbox, err := runtime.OpenRemoteSandbox(ctx, id, workspace, profile, runtime.SandboxRequirements{}, resources)
+	// Shared containers must fail before installing the signing socket. Test
+	// the same key and remote against the default shared sandbox first.
+	shared, err := runtime.OpenRemoteSandbox(ctx, id+"-shared", workspace, profile, runtime.SandboxRequirements{}, resources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = shared.Close(context.Background()) })
+	denied := runtime.CommandSpec{Argv: []string{"git", "ls-remote", remote}}
+	if stop, err := runtime.BindGitSSH(ctx, shared, workspace, &denied, map[string]string{remote: privateKey}); err == nil {
+		stop()
+		t.Fatal("shared container accepted a personal SSH relay")
+	}
+	// Only a dedicated per-task container may receive the relay. This test
+	// drives the managed Git, command binding and cancellation paths on it.
+	sandbox, err := runtime.OpenRemoteSandbox(ctx, id, workspace, profile, runtime.SandboxRequirements{SinglePrincipalGitSSH: true}, resources)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,14 +97,14 @@ func TestMacDockerGitSSHRelayOnLiveDaemon(t *testing.T) {
 		}
 	})
 
-	// Shared LOOP preparation executes Git inside the sandbox with a
+	// Managed checkout executes Git inside the isolated sandbox with a
 	// repository-scoped key.
 	creds := runtime.RunCredentials{GitSSHKeys: map[string]string{remote: privateKey}}
 	gitCtx := runtime.WithSandboxGit(ctx, sandbox, creds)
 	if output, err := gitwork.Run(gitCtx, workspace, "clone", "--", remote, "managed"); err != nil {
 		t.Fatalf("LOOP SSH checkout from Docker: %v (%s)", err, output)
 	}
-	// Conversation agents use host-scoped keys and discover their own URLs.
+	// Host-scoped command bindings can discover their own URLs in the isolated sandbox.
 	creds = runtime.RunCredentials{GitSSHHostKeys: map[string]string{endpoint: privateKey}}
 	conversation := runtime.WithSandboxCredentials(sandbox, creds)
 	for _, args := range [][]string{
