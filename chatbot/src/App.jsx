@@ -1711,6 +1711,17 @@ export default function App() {
               <Participants session={chat.session} users={chat.users} />
             </>
           ) : null}
+          {!chat.local && !chat.readOnly && conversationStarted && workspaceRunId &&
+            chat.executor === "grok" && (chat.grokWorkspaceSupported || chat.session?.runtimeMode === "workspace") ? (
+            <button type="button" className="context-pill" disabled={chat.busy || chat.sandboxBusy}
+              title={chatT("ACP 终端使用临时隔离快照；持久编辑使用文件工具", "Terminal ACP dùng snapshot cách ly tạm thời; chỉnh sửa bền vững qua file tool", "ACP terminal uses an isolated temporary snapshot; persistent edits use file tools")}
+              onClick={() => chat.selectGrokWorkspaceMode(chat.session?.runtimeMode === "workspace" ? "platform" : "workspace")}>
+              <HarnessIcon name="terminal" size={13} interactive={false} />
+              <span>{chat.session?.runtimeMode === "workspace"
+                ? chatT("切换到文本对话", "Chuyển sang chat văn bản", "Switch to text chat")
+                : chatT("使用 ACP 工作区", "Dùng ACP workspace", "Use ACP workspace")}</span>
+            </button>
+          ) : null}
           {conversationStarted && workspaceRunId ? (
             <button
               type="button"

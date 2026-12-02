@@ -1,89 +1,130 @@
-# Grok ACP workspace/terminal integration — activation gate
+# Grok ACP workspace and terminal — rollout gate
 
-Status: **not enabled**. The current production Grok transport remains text-only.
-This change is a protocol/broker candidate, not a Runner or LOOP dispatch path.
+Status: **opt-in candidate**. Default execution remains text-only. The
+candidate adds a typed, owner-only conversation transport into a stopped LOOP
+workspace; it is not general autonomous Grok workflow-node execution and has
+not been deployed or verified on main.
 
-## Reproducible findings (2026-12-02)
+## Verified release and account
 
-The personal Runner's installed `grok 2.0.6 (945b2101f8a1, public 1.0.97) [unified]`
-supports OAuth text chat and ACP v1 initialize/new/prompt/load. Text-only
-new/resume passed with the owner's profile, model `grok-4.7`, no API keys.
+- The installed unified Grok 2.0.6 (945b2101f8a1, public 1.0.97) supported
+  OAuth text chat and ACP negotiation but did not delegate filesystem or
+  terminal operations. A negative probe demonstrated native file access in a
+  disposable cwd. Do not use that build for ACP workspace dispatch.
+- Separately downloaded public Linux x86-64 Grok Build **1.0.98**
+  (11c359439e88), size 210447232 bytes, SHA-256
+  `60e9ae9afbe0f06ed154877593a31a26460b6bc61374ebab1ec1009261c5b0aa`.
+  The owner separately authorized its dedicated private OAuth profile.
+  No unified binary was replaced; no OAuth data was copied or extracted.
+- The public release honors delegated fs read/write and terminal methods
+  with strict sandbox mode and the fixed allow/deny tool set. A real positive
+  probe exercised read, write, permission allow-once, create/wait/output/release.
+  A real negative probe denied RPCs with a random native-cwd sentinel and
+  verified no native read/write fallback. This is evidence for this exact
+  pinned release, not a compatibility promise for later versions.
+- The CLI flag for system prompt files was ignored in ACP stdio. Use
+  `_meta.systemPromptOverride` on session/new and session/load; the live
+  test verifies fresh policy behavior and distinct resumed system-role
+  journal metadata.
 
-The released binary did **not** delegate filesystem or terminal operations when
-the ACP initialize frame declared both filesystem capabilities and terminal.
-With a private disposable cwd, an input visible only to a synthetic ACP
-filesystem backend, and a synthetic terminal response (no host command
-execution by the probe), it emitted zero filesystem/terminal RPCs.
-A second probe with explicit tool allow rules still emitted zero delegated
-RPCs. Finally, even with deny-all/disallowed native tools, the binary read a
-private random synthetic file in the agent cwd and repeated its contents;
-a subsequent permission request was cancelled and no output file was created.
-This is affirmative evidence of a native filesystem path. The code must
-not expose the owner's OAuth profile or a real project to this ACP execution.
+## Supported scope and activation
 
-The source implementation at xai-org/grok-build revision
-2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8 contains delegation code, but its
-relationship to the installed released binary is unverified. ACP version
-negotiation alone is insufficient.
+The control plane must authorize a private conversation owned by the personal
+Runner's user, locally authenticated Grok, a writable project, and a stopped
+or ended top-level LOOP in its original shared native workspace. The API
+takes the existing workspace lease and uses the frozen run envelope;
+no caller-supplied filesystem path, binary, OAuth state or generic argv.
+There is no project credential or MCP forwarding. Docker, custom environment,
+privileged/resource-limited or network-disabled profiles, borrowed checkouts,
+active LOOPs and unsupported platforms are refused.
 
-## Candidate implementation and constraints
+The Runner reports the distinct `grok_acp_workspace` capability only with:
 
-- Session-bound filesystem and terminal RPC, ordered negotiation, cancellation,
-  bounded inbound/outbound frames, no arbitrary environment forwarding.
-- Filesystem and terminal share a pinned workspace identity; no filesystem
-  calls while a terminal exists. Linux mount IDs are checked at boundaries.
-- Linux terminal executes in a bounded sanitized snapshot, with hidden files,
-  symlinks, hardlinks and special files excluded. No real workspace mount, OAuth HOME, Docker socket or network. Hidden and known private-key names are excluded, but visible arbitrary secret filenames are not detected; hand over only a trusted, scoped source tree. Runtime uses fixed bwrap
-  and systemd user scope, checking actual cgroup memory/pids/CPU/swap limits
-  before executing. Terminal writes and build artifacts are disposable;
-  persistent edits must go through the filesystem broker.
-- The snapshot is bounded (128 MiB, 8192 entries); a larger or unsupported
-  workspace is refused, not copied partially. No host shell fallback.
-- The protocol currently rejects nonempty system instructions rather than
-  silently weakening them. A verified launcher must supply policy at actual
-  system-instruction priority.
+- An existing compatible Grok text runtime and explicit local paths
+  `LOOPFORGE_GROK_ACP_BIN` and `LOOPFORGE_GROK_ACP_PROFILE` pointing to
+  the separately pinned, owner-executable read-only binary (mode 0500) and its
+  canonical owner-private authorized profile, distinct from the unified and
+  text OAuth homes.
+- Linux amd64, a non-root Runner, fixed bwrap/prlimit/systemd tools, and
+  cgroup v2 user app.slice prerequisites.
+- `-reuse-run-sandbox=false` and `AGENTFLOW_BROWSER=off`.
+  These prevent sibling persistent sandboxes/browser tasks from sharing the
+  workspace. Existing browsers or terminals must be closed before ACP.
 
-## Risk register / gates before activation
+The capability is a prerequisite check, not proof of OAuth login. Actual
+launch rehashes the binary and verifies scope membership. No version-only
+activation, upgrade to an unverified binary, or generic host-shell fallback.
 
-| Severity | Risk | Required mitigation |
+## Isolation and lifecycle
+
+- The pinned CLI runs in a private cwd with a dedicated OAuth profile, a
+  minimal environment and native strict sandbox mode. The real workspace is
+  never mounted or passed to the CLI. Outer bwrap nesting was refused by
+  this Runner kernel; do not disable strict mode. The launcher trusts the
+  pinned local CLI and uses a separate verified systemd user scope to reap
+  descendants. This is not whole-CLI filesystem isolation from the Runner UID.
+- ACP filesystem broker confines paths, pins roots and inodes, checks mount
+  IDs, rejects hidden files, symlinks, hardlinks, special files and stale
+  edits, and bounds data. Native permission requests are cancelled except the
+  exact checked Write schema with a unique allow-once option. The actual fs
+  write still enforces the independent broker restrictions.
+- Terminal runs in a fresh bounded sanitized snapshot (128 MiB, 8192
+  entries), without network, host workspace, OAuth HOME, Git metadata,
+  Docker socket, symlinks, hidden files, hardlinks, special files or known
+  private-key filenames. Its bwrap+systemd cgroup enforces actual aggregate
+  memory, pids, CPU and swap limits. It does not persist terminal writes,
+  dependency installs or build outputs; durable changes use ACP Write.
+  Arbitrary visible secret names are not detected: use trusted scoped trees.
+- API and Runner namespace session IDs; resume mapping binds the canonical
+  workspace device/inode and model. Switching chat mode or workspace or model starts
+  a new native journal from the transcript. If checkout reclamation changes
+  the inode, resume fails closed: explicitly start a new native session. Uncertain ACP execution is not
+  automatically replayed.
+- Outer admission and execution fences run from before file access until
+  verified terminal and launcher scope teardown. A durable marker outside
+  the checkout survives Runner failure: subsequent workspace/control/task
+  access is rejected if cleanup is uncertain. A clean turn removes the
+  marker before the success result is published. Poll/stop remain available.
+  An operator may clear an abandoned marker only after verifying all
+  associated ACP scopes are absent or kernel-confirmed empty; do not reset
+  it just to make a task proceed.
+
+## Verification (2026-12-02)
+
+- Live positive Go runtime test using the authenticated, pinned CLI through
+  ConversationProcessPool: broker writes a synthetic nonce, the real
+  isolated terminal reads it, fresh system policy wins against the conflicting
+  user marker, resume reads the file, distinct resumed system policy appears
+  in the actual test journal, and cross-workspace resume is rejected.
+- Live Runner typed request test: real workspace creation/edit on a synthetic
+  native LOOP checkout, poll result, and lease removal. No platform user data.
+- HTTP API test: frozen run envelope, typed start and poll, lease preparation,
+  and rejection of text-only Runner capability (mock authenticated control
+  connection). Full deployed API/UI-to-Runner flow remains a rollout gate.
+- Race tests cover broker paths, real terminal cancellation, mount and inode
+  hardening, terminal teardown poisoning and typed conversation pool.
+  Regression test verifies active and quarantined Runner lease fencing,
+  including across restart.
+
+Rerun on the supported Runner with the owner-authorized test profile:
+
+```sh
+LOOPFORGE_GROK_ACP_LIVE_TEST=1 \
+LOOPFORGE_GROK_ACP_TEST_BIN=/absolute/private/grok \
+LOOPFORGE_GROK_ACP_TEST_PROFILE=/absolute/private/profile \
+go test -p 1 ./internal/runtime ./internal/runner \
+  -run '^(TestRunnerGrokWorkspaceACPRealCLI|TestGrokACPRealCLIWorkspaceLive)$' \
+  -count=1 -v -timeout=3m
+LOOPFORGE_ACP_TERMINAL_LIVE_TEST=1 go test -race ./internal/runtime \
+  -run 'TestACPWorkspace|TestACPTerminal|TestGrokACP|TestConversationGrok' -count=1
+```
+
+## Remaining rollout gates / risk register
+
+| Severity | Risk/limitation | Mitigation and follow-up |
 | --- | --- | --- |
-| Critical | Installed CLI native file access despite ACP client capabilities and deny rules | Pin and verify a compatible released binary by exact build identity. Prove every allowed native tool is delegated or unavailable, including malicious path attempts. Never grant a real OAuth profile or workspace on an unverified build. |
-| High | Workspace aliases/mutation outside platform fencing | Enforce exclusive Runner workspace lease for the entire turn (including shutdown), validate root and nested mounts, prohibit external mutators. |
-| High | Launcher/session state and cancellation | Implement typed owner-only Runner launch, secure private native session mapping, actual system policy, cancellation and process-group cleanup. |
-| High | Platform exposure | Add distinct coding capability only when the exact installed binary and sandbox are verified; gate Assistant/LOOP dispatch on personal Runner login, ownership, workspace lease and capability. No automatic fallback to generic CLI argv or host shell. |
-| Medium | Compatibility | Linux-only terminal candidate requires verified bwrap, cgroup v2 and delegated systemd user scope. Snapshot terminal does not persist writes or mount hidden project assets. Document behavior in UI and test supported environments. |
-| High | Verification | Live integrated real-agent file read/edit/terminal test, malicious-path and cancellation tests, full CI/review, then merge/branch cleanup. |
-
-The current code intentionally has no real Grok launcher or advertised coding
-capability. Do not enable it from CLI version detection or generic Runner dispatch.
-
-## Candidate verification
-
-On the personal Linux Runner, the opt-in sandbox test and the synthetic-agent end-to-end ACP RPC test passed with the real bwrap/cgroup backend under the Go race detector. The latter verified delegated file read/write, terminal execution on the edited snapshot, denied hidden assets, and ephemeral terminal writes. This is not real Grok CLI or LOOP end-to-end verification.
-
-## Follow-up verification (2026-12-02)
-
-- Fixed the Linux filesystem open race: O_PATH pins the inode before any read
-  open, rejects special files, symlinks, hardlinks and other mounts, and reopens
-  only the verified pinned descriptor. A regression replaces the directory
-  entry with a FIFO after pinning and checks that the old inode is read;
-  a hardlink created after pinning is refused. Exclusive mutation lease
-  remains mandatory for versioned writes and non-Linux file operations.
-- Terminal explicitly verifies the expected systemd scope's cgroup identity
-  and its kernel populated flag on teardown. A scope that cannot be verified
-  empty poisons the broker; no new files or terminals can be dispatched and
-  the fatal error reaches the launcher before a successful turn event. A future owner-only launcher must
-  quarantine the workspace lease on this exact error, not retry it.
-- Actual Linux cancellation test starts a command, cancels it, verifies the
-  isolated scope is gone or empty, and passes under the race detector.
-- The installed unified CLI reports update 2.0.7 available. The public stable
-  Grok Build binary 1.0.98 (11c359439e88), downloaded separately from the
-  official installer artifact, SHA-256
-  60e9ae9afbe0f06ed154877593a31a26460b6bc61374ebab1ec1009261c5b0aa,
-  negotiates ACP v1 but returns Authentication required at session/new
-  using the current unified profile. The installed binary was not replaced.
-  The public CLI needs its own authorized login; no delegation outcome can
-  be asserted for it. No verified standalone unified 2.0.7 artifact was found.
-- Activation stays blocked until a real authenticated CLI delegates
-  operations and passes adversarial tests. Do not migrate or extract OAuth
-  credentials between CLI families.
+| High | Whole CLI host isolation is limited by nested user namespace support | Trust only the pinned verified binary and local Runner owner; maintain strict mode, private cwd/profile and no real workspace mapping. Re-evaluate a separately verified outer container before broader multi-tenant use. |
+| Medium | Local same-UID modification can change an owner-writable binary/profile or workspace independently of LoopForge | Owner-private paths and pinned inode/digest; no untrusted local mutators are supported. Require trusted personal Runner administration. |
+| High | Deployed API/UI and real LOOP adoption | Verify complete live UI/API-to-Runner flow on a disposable, stopped native LOOP, including cancellation and checkpoint recovery, before production rollout. Do not claim general workflow-agent support. |
+| Medium | Compatibility and behavior | Linux amd64, fixed toolchain only, no browser/sandbox reuse, disposable terminal output. Document limitations in UI and retain fail-closed behavior. |
+| High | Merge and delivery | Required CI, independent review, final verification on main, and branch cleanup. Do not erase unmerged unrelated branches. |

@@ -1724,6 +1724,25 @@ export function useChat() {
     finally { sandboxBusyRef.current = false; setSandboxBusy(false); }
   }
   const workspaceRunId = session?.workspaceRunId || session?.runId;
+  const grokWorkspaceSupported = Boolean(executor === "grok" && workspaceRunId &&
+    !session?.shared && !session?.readOnly && usesRunnerLogin(runner, "grok") &&
+    runner?.runtimes?.some(item => item.provider === "grok" && item.capabilities?.includes("grok_acp_workspace")));
+  async function selectGrokWorkspaceMode(mode) {
+    const current = sessionRef.current;
+    if (!current || current.id !== currentId.current || current.shared || current.readOnly ||
+        executor !== "grok" || submittingRef.current || sandboxBusyRef.current || generation?.status === "running" ||
+        !["platform", "workspace"].includes(mode) || (mode === "workspace" && !grokWorkspaceSupported)) return false;
+    sandboxBusyRef.current = true;
+    setSandboxBusy(true);
+    setError("");
+    try {
+      const saved = await write(`${sessionPath(current.id)}/mode`, { mode }, "PUT");
+      if (currentId.current === current.id) { sessionRef.current = saved; setSession(saved); }
+      await refreshSessions();
+      return true;
+    } catch (e) { setError(e.message); return false; }
+    finally { sandboxBusyRef.current = false; setSandboxBusy(false); }
+  }
   useEffect(() => {
     if (!workspaceRunId) return;
     let current = true;
@@ -1804,6 +1823,8 @@ export function useChat() {
     sandboxProfileId: activeId ? session?.sandboxProfileId || "" : sandboxProfileId,
     sandboxLocked: !!session?.runId,
     sandboxBusy,
+    grokWorkspaceSupported,
+    selectGrokWorkspaceMode,
     workspaceSandbox: workspaceSandbox || null,
     workspaceExecution: workspace?.execution || null,
     workspaceExecutionError: workspace?.error || "",

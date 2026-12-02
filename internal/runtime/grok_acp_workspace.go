@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,7 +31,18 @@ func (t GrokWorkspaceTurn) valid() bool {
 	return (GrokTextTurn{Model: t.Model, SessionID: t.SessionID, SystemPrompt: t.SystemPrompt, Prompt: t.Prompt, Resume: t.Resume}).valid()
 }
 
+// Frozen native profiles only. ACP uses a stricter, disposable terminal
+// sandbox, never a generic Docker/environment/privileged substitute.
+func GrokACPWorkspaceSandboxSupported(spec *domain.RunnerSandboxSpec) bool {
+	if spec == nil {
+		return false
+	}
+	p := spec.Profile
+	return (p.Driver == domain.SandboxDriverNative || p.Driver == domain.SandboxDriverBwrap) && !p.Privileged && !p.NetworkDisabled && len(p.Environment) == 0 && !p.HasCPUMemoryLimits() && p.StorageMiB == 0 && spec.Dockerfile == nil && p.Dockerfile == nil && p.DockerfileID == "" && strings.TrimSpace(p.Toolchain) == ""
+}
+
 var grokACPNativeSession = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+var ErrGrokACPSessionMissing = errors.New("Grok ACP native session is missing")
 var errGrokACPProtocol = errors.New("Grok returned an invalid or unexpected ACP message")
 
 type grokACPFrame struct {
@@ -42,9 +54,66 @@ type grokACPFrame struct {
 	Error   json.RawMessage `json:"error"`
 }
 
+// grokACPWritePermission grants only allow_once for the exact Write tool
+// schema observed on the pinned public Grok Build. The broker subsequently
+// enforces path, version, size and session checks on the actual fs RPC;
+// permission is not authority to bypass any of them.
+func grokACPWritePermission(b *ACPWorkspaceFileBroker, params json.RawMessage) map[string]string {
+	deny := map[string]string{"outcome": "cancelled"}
+	if b == nil || len(params) > 6*acpWorkspaceMaxText+8192 {
+		return deny
+	}
+	var req struct {
+		SessionID string `json:"sessionId"`
+		ToolCall  struct {
+			Kind     string          `json:"kind"`
+			RawInput json.RawMessage `json:"rawInput"`
+		} `json:"toolCall"`
+		Options []struct {
+			Kind     string `json:"kind"`
+			OptionID string `json:"optionId"`
+		} `json:"options"`
+	}
+	if json.Unmarshal(params, &req) != nil || req.SessionID != b.sessionID || req.ToolCall.Kind != "edit" || len(req.Options) > 8 {
+		return deny
+	}
+	var raw struct {
+		Variant string  `json:"variant"`
+		Path    string  `json:"file_path"`
+		Content *string `json:"content"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(req.ToolCall.RawInput))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&raw) != nil || raw.Variant != "Write" || raw.Content == nil || !acpWorkspaceText(*raw.Content) {
+		return deny
+	}
+	if _, err := b.relativePath(raw.Path); err != nil {
+		return deny
+	}
+	id := ""
+	seen := map[string]bool{}
+	for _, opt := range req.Options {
+		if !grokACPNativeSession.MatchString(opt.OptionID) || seen[opt.OptionID] {
+			return deny
+		}
+		seen[opt.OptionID] = true
+		if opt.Kind != "allow_once" {
+			continue
+		}
+		if id != "" || !grokACPNativeSession.MatchString(opt.OptionID) {
+			return deny
+		}
+		id = opt.OptionID
+	}
+	if id == "" {
+		return deny
+	}
+	return map[string]string{"outcome": "selected", "optionId": id}
+}
+
 func runGrokACPProtocol(ctx context.Context, in io.Reader, out io.Writer, workspace, agentRoot string, turn GrokWorkspaceTurn, resumeID string, persist func(string) error, execute ACPTerminalExecutor, sink EventSink) (turnErr error) {
-	// System policy requires a verified launcher; do not silently ignore it.
-	if !turn.valid() || turn.SystemPrompt != "" || execute == nil || (turn.Resume && !grokACPNativeSession.MatchString(resumeID)) || (!turn.Resume && resumeID != "") {
+	// The pinned public ACP CLI accepts system policy as session metadata.
+	if !turn.valid() || execute == nil || (turn.Resume && !grokACPNativeSession.MatchString(resumeID)) || (!turn.Resume && resumeID != "") {
 		return errGrokACPProtocol
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -131,6 +200,11 @@ func runGrokACPProtocol(ctx context.Context, in io.Reader, out io.Writer, worksp
 	var answer strings.Builder
 	session := ""
 	expected := "1"
+	defer func() {
+		if errors.Is(turnErr, errGrokACPProtocol) {
+			turnErr = fmt.Errorf("%w (ACP stage %s)", turnErr, expected)
+		}
+	}()
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 8192), 8<<20)
 	total := 0
@@ -145,7 +219,7 @@ func runGrokACPProtocol(ctx context.Context, in io.Reader, out io.Writer, worksp
 		}
 		var frame grokACPFrame
 		if json.Unmarshal(line, &frame) != nil || frame.JSONRPC != "2.0" {
-			return errGrokACPProtocol
+			return fmt.Errorf("%w: invalid wire frame", errGrokACPProtocol)
 		}
 		if frame.Method != "" {
 			if len(frame.ID) > 0 {
@@ -187,13 +261,11 @@ func runGrokACPProtocol(ctx context.Context, in io.Reader, out io.Writer, worksp
 					case strings.HasPrefix(frame.Method, "terminal/"):
 						result, callErr = terminal.Handle(ctx, frame.Method, frame.Params)
 					case frame.Method == "session/request_permission":
-						var params struct {
-							SessionID string `json:"sessionId"`
+						result = map[string]any{"outcome": map[string]string{"outcome": "cancelled"}}
+						if !terminal.Active() {
+							result = map[string]any{"outcome": grokACPWritePermission(fsb, frame.Params)}
 						}
-						if json.Unmarshal(frame.Params, &params) == nil && params.SessionID == session {
-							result = map[string]any{"outcome": map[string]string{"outcome": "cancelled"}}
-							callErr = nil
-						}
+						callErr = nil
 					}
 				}
 				if err := replyRPC(frame.ID, result, callErr); err != nil {
@@ -207,8 +279,8 @@ func runGrokACPProtocol(ctx context.Context, in io.Reader, out io.Writer, worksp
 			var n struct {
 				SessionID string `json:"sessionId"`
 				Update    struct {
-					Kind    string                      `json:"sessionUpdate"`
-					Content struct{ Type, Text string } `json:"content"`
+					Kind    string          `json:"sessionUpdate"`
+					Content json.RawMessage `json:"content"`
 				} `json:"update"`
 			}
 			if json.Unmarshal(frame.Params, &n) != nil {
@@ -222,17 +294,21 @@ func runGrokACPProtocol(ctx context.Context, in io.Reader, out io.Writer, worksp
 			if n.SessionID != session {
 				return errGrokACPProtocol
 			}
-			if n.Update.Kind == "agent_message_chunk" && n.Update.Content.Type == "text" {
-				if answer.Len()+len(n.Update.Content.Text) > 1<<20 {
+			if n.Update.Kind == "agent_message_chunk" {
+				var content struct{ Type, Text string }
+				if json.Unmarshal(n.Update.Content, &content) != nil || content.Type != "text" {
+					return fmt.Errorf("%w: invalid message chunk", errGrokACPProtocol)
+				}
+				if answer.Len()+len(content.Text) > 1<<20 {
 					return errGrokACPProtocol
 				}
-				answer.WriteString(n.Update.Content.Text)
-				emit(stream.Delta("grok-acp-answer", "text", n.Update.Content.Text))
+				answer.WriteString(content.Text)
+				emit(stream.Delta("grok-acp-answer", "text", content.Text))
 			}
 			continue
 		}
 		if string(frame.ID) != expected || len(frame.Error) != 0 && string(frame.Error) != "null" || len(frame.Result) == 0 {
-			return errGrokACPProtocol
+			return fmt.Errorf("%w: response mismatch or RPC error", errGrokACPProtocol)
 		}
 		switch expected {
 		case "1":
@@ -246,6 +322,9 @@ func runGrokACPProtocol(ctx context.Context, in io.Reader, out io.Writer, worksp
 				return errGrokACPProtocol
 			}
 			params := map[string]any{"cwd": agentRoot, "mcpServers": []any{}}
+			if strings.TrimSpace(turn.SystemPrompt) != "" {
+				params["_meta"] = map[string]string{"systemPromptOverride": turn.SystemPrompt}
+			}
 			method := "session/new"
 			if turn.Resume {
 				method = "session/load"
@@ -270,7 +349,7 @@ func runGrokACPProtocol(ctx context.Context, in io.Reader, out io.Writer, worksp
 				session = resumeID
 			}
 			if !grokACPNativeSession.MatchString(session) || (turn.Resume && session != resumeID) || result.Models.CurrentModelID != turn.Model {
-				return errGrokACPProtocol
+				return fmt.Errorf("%w: session/model mismatch", errGrokACPProtocol)
 			}
 			var err error
 			fsb, err = NewACPWorkspaceFileBroker(workspace, agentRoot, session)
@@ -316,5 +395,5 @@ func runGrokACPProtocol(ctx context.Context, in io.Reader, out io.Writer, worksp
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return errGrokACPProtocol
+	return fmt.Errorf("%w: unexpected end of ACP stream", errGrokACPProtocol)
 }

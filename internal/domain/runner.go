@@ -490,6 +490,7 @@ const (
 	RuntimeCapabilityGrokAccountProbe = "grok_account_probe"
 	RuntimeCapabilityGrokModelCatalog = "grok_model_catalog"
 	RuntimeCapabilityGrokText         = "grok_text"
+	RuntimeCapabilityGrokWorkspace    = "grok_acp_workspace"
 )
 
 // Dispatchable excludes recognized but not integrated runtimes, even if a

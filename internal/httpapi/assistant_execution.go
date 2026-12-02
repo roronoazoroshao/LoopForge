@@ -5,6 +5,7 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/repo"
+	"agentflow/internal/runtime"
 
 	"github.com/gin-gonic/gin"
 )
@@ -175,6 +176,14 @@ func (h *assistantHandlers) sessionMode(c *gin.Context) {
 		if err != nil || request.Sandbox == nil || !domain.ConversationSandboxDriver(request.Sandbox.Profile.Driver) {
 			c.JSON(409, gin.H{"error": "对话工作区只支持 Docker 或 native 沙箱"})
 			return
+		}
+		engine, _ := assistantModelEngine(saved.Model)
+		if engine == "grok" || saved.Executor == "grok" {
+			runner, ok := h.repo.Runner(saved.Execution().RunnerID)
+			if !ok || saved.Shared || owner != user.ID || runner.OwnerUserID != user.ID || runner.RuntimeAuthModeForUser("grok", user.ID) != domain.RuntimeAuthLocal || !runnerHasGrokWorkspaceCapability(runner) || !borrowableSOPRun(run, saved.ProjectID) || !h.projectWriterAllowed(c, saved.ProjectID, user.ID) || len(saved.ProjectCredentialIDs) != 0 || request.WorkspaceLayout != domain.RunnerWorkspaceLayoutShared || !runtime.GrokACPWorkspaceSandboxSupported(request.Sandbox) || request.WorkspaceRunID != "" && request.WorkspaceRunID != runID {
+				c.JSON(409, gin.H{"error": "Grok ACP requires an opted-in personal Runner and a stopped standalone native LOOP"})
+				return
+			}
 		}
 	}
 	if err := h.repo.SetAssistantRuntimeMode(owner, saved.ID, saved.ProjectID, body.Mode); err != nil {

@@ -29,6 +29,7 @@ func TestGrokACPProtocolDelegatesWorkspaceAndTerminal(t *testing.T) {
 		`{"jsonrpc":"2.0","id":"foreign","method":"fs/read_text_file","params":{"sessionId":"foreign","path":"input.txt"}}`,
 		`{"jsonrpc":"2.0","id":"term","method":"terminal/create","params":{"sessionId":"native-session","command":"printf test","cwd":"."}}`,
 		`{"jsonrpc":"2.0","id":"during-terminal","method":"fs/write_text_file","params":{"sessionId":"native-session","path":"input.txt","content":"unexpected"}}`,
+		`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-session","update":{"sessionUpdate":"tool_call_update","content":[{"type":"content","content":{"type":"text","text":"tool output"}}]}}}`,
 		`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"verified"}}}}`,
 		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}`,
 	}
@@ -214,6 +215,68 @@ func TestGrokACPProtocolPropagatesFatalTeardown(t *testing.T) {
 	for _, ev := range events {
 		if strings.Contains(ev.Message, `"type":"result"`) {
 			t.Fatal("success result emitted before teardown verified")
+		}
+	}
+}
+
+func TestGrokACPPermissionOnlyDelegatedWrite(t *testing.T) {
+	root, agent := t.TempDir(), t.TempDir()
+	b, err := NewACPWorkspaceFileBroker(root, agent, "native")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	for _, tc := range []struct {
+		name, params string
+		allow        bool
+	}{
+		{"write", `{"sessionId":"native","toolCall":{"kind":"edit","rawInput":{"variant":"Write","file_path":"input.txt","content":"after"}},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"always","kind":"allow_always"}]}`, true},
+		{"foreign", `{"sessionId":"foreign","toolCall":{"kind":"edit","rawInput":{"variant":"Write","file_path":"input.txt","content":"after"}},"options":[{"optionId":"yes","kind":"allow_once"}]}`, false},
+		{"escape", `{"sessionId":"native","toolCall":{"kind":"edit","rawInput":{"variant":"Write","file_path":"../secret","content":"after"}},"options":[{"optionId":"yes","kind":"allow_once"}]}`, false},
+		{"hidden", `{"sessionId":"native","toolCall":{"kind":"edit","rawInput":{"variant":"Write","file_path":".env","content":"after"}},"options":[{"optionId":"yes","kind":"allow_once"}]}`, false},
+		{"native exec", `{"sessionId":"native","toolCall":{"kind":"execute","rawInput":{"command":"echo test"}},"options":[{"optionId":"yes","kind":"allow_once"}]}`, false},
+		{"no allow once", `{"sessionId":"native","toolCall":{"kind":"edit","rawInput":{"variant":"Write","file_path":"input.txt","content":"after"}},"options":[{"optionId":"always","kind":"allow_always"}]}`, false},
+		{"unknown variant", `{"sessionId":"native","toolCall":{"kind":"edit","rawInput":{"variant":"Delete","file_path":"input.txt","content":"after"}},"options":[{"optionId":"yes","kind":"allow_once"}]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := grokACPWritePermission(b, json.RawMessage(tc.params))
+			if tc.allow && (got["outcome"] != "selected" || got["optionId"] != "yes") {
+				t.Fatalf("allowed operation rejected: %v", got)
+			}
+			if !tc.allow && got["outcome"] != "cancelled" {
+				t.Fatalf("unsupported operation accepted: %v", got)
+			}
+		})
+	}
+}
+
+func TestGrokACPProtocolUsesSystemRoleMetadata(t *testing.T) {
+	frames := []string{
+		`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`,
+		`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"native-session","models":{"currentModelId":"grok-4.7"}}}`,
+		`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}`,
+		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}`,
+	}
+	var out bytes.Buffer
+	turn := GrokWorkspaceTurn{Model: "grok-4.7", SessionID: "12345678-1234-1234-1234-123456789abc", SystemPrompt: "trusted-system-policy", Prompt: "user prompt"}
+	err := runGrokACPProtocol(context.Background(), strings.NewReader(strings.Join(frames, "\n")+"\n"), &out, t.TempDir(), t.TempDir(), turn, "", nil, func(context.Context, *os.Root, string, string, io.Writer) (int, error) { return 0, nil }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		var f map[string]any
+		if err = json.Unmarshal([]byte(line), &f); err != nil {
+			t.Fatal(err)
+		}
+		if f["method"] == "session/new" {
+			params := f["params"].(map[string]any)
+			meta, ok := params["_meta"].(map[string]any)
+			if !ok || meta["systemPromptOverride"] != turn.SystemPrompt {
+				t.Fatalf("system metadata missing: %v", meta)
+			}
+		}
+		if f["method"] == "session/prompt" && strings.Contains(line, turn.SystemPrompt) {
+			t.Fatal("system policy appended to user prompt")
 		}
 	}
 }
