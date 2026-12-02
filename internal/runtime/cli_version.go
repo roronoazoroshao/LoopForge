@@ -30,6 +30,24 @@ var (
 	cliVersionLine  = regexp.MustCompile(`(?i)^(?:([a-z][a-z0-9 -]*?)[ /:]+)?(v?` + cliVersionNumber + `)(?:\s+\([^()]+\))?$`)
 )
 
+// KnownCursorBinaryMismatch rejects an observed launcher collision with Grok.
+// This is a targeted compatibility check, not executable attestation.
+func KnownCursorBinaryMismatch(binary string) bool {
+	if resolved, err := exec.LookPath(binary); err == nil {
+		binary = resolved
+	}
+	resolved, err := filepath.EvalSymlinks(binary)
+	if err != nil {
+		return false
+	}
+	for _, part := range strings.Split(filepath.Clean(resolved), string(filepath.Separator)) {
+		if strings.EqualFold(part, ".grok") {
+			return true
+		}
+	}
+	return strings.EqualFold(filepath.Base(resolved), "grok")
+}
+
 // NormalizeCLIVersion accepts only a version number, without its display prefix.
 func NormalizeCLIVersion(value string) string {
 	value = strings.TrimPrefix(strings.TrimSpace(value), "v")
@@ -240,3 +258,52 @@ with tempfile.TemporaryFile(dir=home) as output:
         output.seek(0)
         sys.stdout.buffer.write(output.read())
 `
+
+// ProbeGrokBuildVersion identifies the new CLI by its own version banner.
+// No account settings or environment credentials enter the version process.
+func ProbeGrokBuildVersion(ctx context.Context, binary string) string {
+	ctx, cancel := context.WithTimeout(ctx, cliVersionTimeout)
+	defer cancel()
+	home, err := os.MkdirTemp("", "loopforge-grok-version-")
+	if err != nil {
+		return ""
+	}
+	defer os.RemoveAll(home)
+	cmd := exec.CommandContext(ctx, binary, "--version")
+	cmd.Dir = home
+	cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "PATH=" + os.Getenv("PATH"), "LANG=C"}
+	output := strings.TrimSpace(runCLIVersionProbe(cmd))
+	line, _, _ := strings.Cut(output, "\n")
+	if !strings.HasPrefix(strings.ToLower(line), "grok ") || len(line) > 128 {
+		return ""
+	}
+	fields := strings.Fields(line)
+	if len(fields) < 2 || NormalizeCLIVersion(fields[1]) == "" {
+		return ""
+	}
+	return line
+}
+
+// GrokTextTransportSupported gates the deliberately narrow headless adapter
+// to the unified Grok CLI versions whose JSON protocol and deny-all controls
+// were verified. Unknown prerelease banners fail closed.
+func GrokTextTransportSupported(version string) bool {
+	version = strings.TrimSpace(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(version)), "grok "))
+	fields := strings.Fields(version)
+	if len(fields) == 0 {
+		return false
+	}
+	parts := strings.Split(fields[0], ".")
+	if len(parts) < 3 {
+		return false
+	}
+	var v [3]int
+	for i := range v {
+		n, err := strconv.Atoi(parts[i])
+		if err != nil || n < 0 {
+			return false
+		}
+		v[i] = n
+	}
+	return v[0] > 2 || v[0] == 2 && (v[1] > 0 || v[1] == 0 && v[2] >= 6)
+}

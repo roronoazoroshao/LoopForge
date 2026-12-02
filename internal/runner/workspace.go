@@ -126,6 +126,9 @@ func (d *Daemon) readRunnerWorkspace(ctx context.Context, request domain.RunnerW
 	if request.Operation == domain.RunnerWorkspaceOperationConversationCLI {
 		return d.conversationProcess(ctx, request)
 	}
+	if request.Operation == domain.RunnerWorkspaceOperationGrokAccountProbe {
+		return d.grokAccountProbe(ctx, request.Query)
+	}
 	if request.Operation == domain.RunnerWorkspaceOperationLoginModels {
 		return d.runnerLoginModels(ctx, request.ModelProvider)
 	}
@@ -136,6 +139,13 @@ func (d *Daemon) readRunnerWorkspace(ctx context.Context, request domain.RunnerW
 			return domain.RunnerWorkspaceResponse{Status: http.StatusBadGateway, Error: err.Error()}
 		}
 		return runnerWorkspacePayload(key)
+	}
+	if request.RunID != "" {
+		release, ok := d.admitGrokWorkspaceAccess(requestGateKey(request))
+		if !ok {
+			return workspaceBusyResponse("ACP workspace is active or quarantined")
+		}
+		defer release()
 	}
 	if request.Operation == domain.RunnerWorkspaceOperationBrowser {
 		return d.handleRunnerWorkspaceBrowser(ctx, request)

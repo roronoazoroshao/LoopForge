@@ -57,12 +57,13 @@ function effortPreference(executor, model) {
   return `effort.${executor}.${unprefixedModel(executor, model)}`;
 }
 
-const runnerLoginExecutors = ["codex", "claude-code", "agy"];
+const runnerLoginExecutors = ["codex", "claude-code", "agy", "grok"];
 const historyPendingMessage = "正在补齐更早的对话，请稍候再操作。";
 
 function usesRunnerLogin(machine, executor) {
   return runnerLoginExecutors.includes(executor) &&
-    machine?.runtimes?.some((runtime) => runtime.provider === executor && runtime.authMode !== "personal");
+    machine?.runtimes?.some((runtime) => runtime.provider === executor && runtime.authMode !== "personal" &&
+      (executor !== "grok" || runtime.capabilities?.includes("grok_text")));
 }
 
 function runnerModelEntries(models, executor) {
@@ -807,7 +808,7 @@ export function useChat() {
     !(session?.executionTarget?.pool === "cloud" && session.executionTarget.runnerId) &&
     !session?.runId && session?.runtimeMode !== "workspace";
   const availableExecutors = EXECUTORS.flatMap(item => {
-    if (usesRunnerLogin(runner, item.id)) return [{ ...item, detail: chatT("使用执行机器上的本机登录态。", "Dùng phiên đăng nhập cục bộ trên máy thực thi.") }];
+    if (usesRunnerLogin(runner, item.id)) return [{ ...item, detail: item.id === "grok" ? item.detail : chatT("使用执行机器上的本机登录态。", "Dùng phiên đăng nhập cục bộ trên máy thực thi.") }];
     const option = catalogEngines.find(engine => engine.id === item.id);
     const configured = option?.configured ?? personalEngineConfigured(user, item.id);
     if (!configured && !(item.id === "codebuddy" && sponsoredModel)) return [];
@@ -839,9 +840,11 @@ export function useChat() {
     const useLogin = usesRunnerLogin(personalMachine, executor);
     const agyAccountKey = useLogin && executor === "agy"
       ? `agy-account:${user.id}:${personalMachine.id}` : "";
+    const grokAccountKey = useLogin && executor === "grok"
+      ? `grok-account:${user.id}:${personalMachine.id}` : "";
     const codeBuddy = executor === "codebuddy";
     const runnerCatalog = useLogin && executor !== "agy";
-    const catalogKey = agyAccountKey || (runnerCatalog ? `builtin:${executor}` : executor);
+    const catalogKey = agyAccountKey || grokAccountKey || (runnerCatalog ? `builtin:${executor}` : executor);
     const providerCatalog = catalogs[catalogKey];
     const listed = runnerCatalog
       ? runnerModelEntries(personalMachine.loginModels?.[executor], executor)
@@ -892,13 +895,13 @@ export function useChat() {
       : undefined);
     const activeEffort = modelEffort(activeModelEntry, preferredEffort || legacyEffort);
     return {
-      personalMachineId, agyAccountKey, catalogToLoad, codeBuddy, executorModels, canEnterCustomModel,
+      personalMachineId, agyAccountKey, grokAccountKey, catalogToLoad, runnerCatalog, codeBuddy, executorModels, canEnterCustomModel,
       sponsored, activeModelEntry, activeModel, activeEffort, unavailableAgyVariant,
     };
   }
   const composerModel = resolveComposerModel({ executor, model, effort }, session, !activeId);
   const {
-    personalMachineId, agyAccountKey, catalogToLoad, codeBuddy, executorModels, canEnterCustomModel,
+    personalMachineId, agyAccountKey, grokAccountKey, catalogToLoad, runnerCatalog, codeBuddy, executorModels, canEnterCustomModel,
     sponsored, activeModelEntry, activeModel, activeEffort,
   } = composerModel;
   const loadProviderCatalog = useCallback((key, executor, runnerId) => {
@@ -926,12 +929,12 @@ export function useChat() {
   useEffect(() => {
     if (!catalogToLoad) return;
     let current = true;
-    void loadProviderCatalog(catalogToLoad, executor, agyAccountKey ? personalMachineId : "")
+    void loadProviderCatalog(catalogToLoad, executor, agyAccountKey || grokAccountKey ? personalMachineId : "")
       .catch((e) => { if (current) setError(e.message); });
     return () => {
       current = false;
     };
-  }, [agyAccountKey, catalogToLoad, executor, personalMachineId, providerCatalogs, loadProviderCatalog]);
+  }, [agyAccountKey, grokAccountKey, catalogToLoad, executor, personalMachineId, providerCatalogs, loadProviderCatalog]);
 
   function composerModelError(resolved) {
     if (resolved.unavailableAgyVariant) return chatT("当前模型已不在该执行机器的账号目录，请重新选择模型。", "Mô hình hiện tại không còn trong danh mục tài khoản của máy thực thi này, vui lòng chọn lại.");
@@ -949,7 +952,7 @@ export function useChat() {
     }
     const key = resolved.catalogToLoad;
     if (key) {
-      const runnerId = resolved.agyAccountKey ? resolved.personalMachineId : "";
+      const runnerId = resolved.agyAccountKey || resolved.grokAccountKey ? resolved.personalMachineId : "";
       const catalog = await loadProviderCatalog(key, selection.executor, runnerId);
       resolved = resolveComposerModel(selection, conversation, false, { ...providerCatalogs, [key]: catalog }, machines);
     }
@@ -1268,7 +1271,7 @@ export function useChat() {
     }
     if (sandboxBusyRef.current) { setError(chatT("运行环境仍在保存，请稍后发送。", "Môi trường thực thi vẫn đang lưu; vui lòng gửi sau.")); return false; }
     if (executionMachines.machineSavingRef.current) { setError(chatT("执行机器仍在保存，请稍后发送。", "Máy thực thi vẫn đang lưu; vui lòng gửi sau.")); return false; }
-    if (!executionLocked(sessionRef.current) && !executionMachines.machinesReady) {
+    if (!executionLocked(sessionRef.current) && (!executionMachines.machinesReady || executionMachines.machineError)) {
       setError(executionMachines.machineError || chatT("执行机器仍在加载，请稍后发送。", "Máy thực thi vẫn đang tải; vui lòng gửi sau."));
       return false;
     }
@@ -1721,6 +1724,42 @@ export function useChat() {
     finally { sandboxBusyRef.current = false; setSandboxBusy(false); }
   }
   const workspaceRunId = session?.workspaceRunId || session?.runId;
+  const grokWorkspaceSupported = Boolean(executor === "grok" && session?.id && session?.projectId && !session?.runId &&
+    runner?.ownerUserId === user?.id && !session?.shared && !session?.readOnly && usesRunnerLogin(runner, "grok") &&
+    runner?.runtimes?.some(item => item.provider === "grok" && item.capabilities?.includes("grok_acp_workspace")));
+  const [grokWorkspaceRuns, setGrokWorkspaceRuns] = useState([]);
+  useEffect(() => {
+    setGrokWorkspaceRuns([]);
+    if (!grokWorkspaceSupported || workspaceRunId || !session?.projectId) return;
+    let active = true;
+    api(`/api/runs?projectId=${encodeURIComponent(session.projectId)}`).then(runs => {
+      if (!active) return;
+      setGrokWorkspaceRuns((Array.isArray(runs) ? runs : []).filter(run => {
+        const exec = run.executionContext || {};
+        const stopped = ["succeeded", "failed", "cancelled"].includes(run.status) ||
+          (run.status === "waiting" && run.pauseRequested && !run.cancelRequested && !Object.values(run.nodes || {}).some(node => node?.status === "running"));
+        return stopped && !run.kind && run.workflowSnapshot?.collaborationMode !== "group" && !exec.parentRunId && exec.projectId === session.projectId &&
+          exec.executionRunnerId === runner.id && exec.runnerWorkspaceLayout === "shared" && (!exec.workspaceRunId || exec.workspaceRunId === run.id);
+      }));
+    }).catch(e => { if (active) setError(e.message); });
+    return () => { active = false; };
+  }, [grokWorkspaceSupported, workspaceRunId, session?.projectId, runner?.id]);
+  async function selectGrokWorkspaceMode(mode, runId) {
+    const current = sessionRef.current;
+    if (!current || current.id !== currentId.current || current.shared || current.readOnly ||
+        executor !== "grok" || submittingRef.current || sandboxBusyRef.current || generation?.status === "running" ||
+        !["platform", "workspace"].includes(mode) || (mode === "workspace" && (!grokWorkspaceSupported || (!runId && !current.workspaceRunId)))) return false;
+    sandboxBusyRef.current = true;
+    setSandboxBusy(true);
+    setError("");
+    try {
+      const saved = await write(`${sessionPath(current.id)}/mode`, { mode, ...(runId ? { workspaceRunId: runId } : {}) }, "PUT");
+      if (currentId.current === current.id) { sessionRef.current = saved; setSession(saved); }
+      await refreshSessions();
+      return true;
+    } catch (e) { setError(e.message); return false; }
+    finally { sandboxBusyRef.current = false; setSandboxBusy(false); }
+  }
   useEffect(() => {
     if (!workspaceRunId) return;
     let current = true;
@@ -1801,6 +1840,9 @@ export function useChat() {
     sandboxProfileId: activeId ? session?.sandboxProfileId || "" : sandboxProfileId,
     sandboxLocked: !!session?.runId,
     sandboxBusy,
+    grokWorkspaceSupported,
+    grokWorkspaceRuns,
+    selectGrokWorkspaceMode,
     workspaceSandbox: workspaceSandbox || null,
     workspaceExecution: workspace?.execution || null,
     workspaceExecutionError: workspace?.error || "",

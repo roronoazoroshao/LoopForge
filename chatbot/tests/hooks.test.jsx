@@ -606,6 +606,87 @@ describe("conversation hooks", () => {
     }
   });
 
+  test("binds an existing LOOP and enters/leaves Grok ACP with the opted-in personal Runner", async () => {
+    const originalAPI = apiMock.getMockImplementation();
+    const originalWrite = writeMock.getMockImplementation();
+    const runner = {
+      id: "grok-acp-runner", status: "online", ownerUserId: 1, supportsConversation: true,
+      runtimes: [{ provider: "grok", authMode: "local", capabilities: ["grok_text", "grok_acp_workspace"] }],
+    };
+    let session = {
+      id: "s1", userId: 1, projectId: "p1", title: "ACP test", executor: "grok", model: "grok:grok-4.7",
+      runtimeMode: "platform", executionTarget: { pool: "runner", runnerId: runner.id },
+      messages: [{ role: "user", content: "edit workspace" }],
+    };
+    apiMock.mockImplementation(async (path, options) => {
+      if (path.startsWith("/api/runners?")) return [runner];
+      if (path.startsWith("/api/runners/default?")) return { runnerId: runner.id, online: true };
+      if (path.split("?")[0] === "/api/assistant/sessions/s1") return session;
+      if (path === "/api/runs?projectId=p1") return [{ id: "loop-1", status: "succeeded", executionContext: { projectId: "p1", executionRunnerId: runner.id, runnerWorkspaceLayout: "shared" } }];
+      if (path === "/api/runs/loop-1") return { workflowSnapshot: {}, executionContext: { executionRunnerId: runner.id } };
+      return originalAPI(path, options);
+    });
+    writeMock.mockImplementation(async (path, body) => {
+      if (path === "/api/runners/" + runner.id + "/models/probe") return { models: [{ id: "grok-4.7", name: "Grok 4.7" }] };
+      if (path === "/api/assistant/sessions/s1/mode") return session = { ...session, runtimeMode: body.mode, workspaceRunId: body.workspaceRunId || session.workspaceRunId };
+      return originalWrite(path, body);
+    });
+    history.replaceState({}, "", "/?session=s1");
+    const view = renderHook(useChat);
+    try {
+      await waitFor(() => expect(view.result.current).toMatchObject({ executor: "grok", grokWorkspaceSupported: true, grokWorkspaceRuns: [expect.objectContaining({ id: "loop-1" })] }));
+      await act(async () => expect(await view.result.current.selectGrokWorkspaceMode("workspace", "loop-1")).toBe(true));
+      expect(view.result.current.session.runtimeMode).toBe("workspace");
+      expect(writeMock).toHaveBeenCalledWith("/api/assistant/sessions/s1/mode", { mode: "workspace", workspaceRunId: "loop-1" }, "PUT");
+      await act(async () => expect(await view.result.current.selectGrokWorkspaceMode("platform")).toBe(true));
+      expect(view.result.current.session.runtimeMode).toBe("platform");
+    } finally {
+      view.unmount();
+      apiMock.mockImplementation(originalAPI);
+      writeMock.mockImplementation(originalWrite);
+      history.replaceState({}, "", "/");
+    }
+  });
+
+  test("loads Grok Build account models from the selected personal Runner and sends chat there", async () => {
+    const originalAPI = apiMock.getMockImplementation();
+    const originalWrite = writeMock.getMockImplementation();
+    const runner = {
+      id: "grok-runner", status: "online", ownerUserId: 1, supportsConversation: true,
+      runtimes: [{ provider: "grok", authMode: "local", capabilities: ["grok_text"] }],
+      loginModels: {},
+    };
+    writeComposerPreference("executor", "grok");
+    apiMock.mockImplementation(async (path, options) => {
+      if (path.startsWith("/api/runners?")) return [runner];
+      if (path.startsWith("/api/runners/default?")) return { runnerId: runner.id, online: true };
+      return originalAPI(path, options);
+    });
+    writeMock.mockImplementation(async (path, body) => {
+      if (path === "/api/runners/" + runner.id + "/models/probe")
+        return { models: [{ id: "grok-4.7", name: "Grok 4.7" }] };
+      if (path === "/api/assistant/generations") return { id: "grok-generation", status: "running", events: [] };
+      return originalWrite(path, body);
+    });
+    const view = renderHook(useChat);
+    try {
+      const { result } = view;
+      await waitFor(() => expect(result.current).toMatchObject({ ready: true, machinesReady: true, executor: "grok" }));
+      await waitFor(() => expect(result.current.models.map((model) => model.id)).toEqual(["grok:grok-4.7"]));
+      await act(async () => expect(await result.current.send({ text: "Grok chat test" })).toBe(true));
+      expect(writeMock).toHaveBeenCalledWith("/api/assistant/generations", expect.objectContaining({
+        executor: "grok", model: "grok:grok-4.7",
+        executionTarget: { pool: "runner", runnerId: runner.id },
+      }));
+    } finally {
+      view.unmount();
+      apiMock.mockImplementation(originalAPI);
+      writeMock.mockImplementation(originalWrite);
+      writeComposerPreference("executor", null);
+      localStorage.removeItem("loopforge.assistant.executor");
+    }
+  });
+
   test.each([
     ["codex", "gpt-5.5", false],
     ["claude-code", "claude-sonnet-4-6", true],
@@ -615,18 +696,21 @@ describe("conversation hooks", () => {
     const accountModel = { id: accountID, discoveredReasoningEfforts: ["high"] };
     const localRunner = {
       id: "login-machine",
+      status: "online",
       ownerUserId: 1,
       runtimes: [{ provider: executor, authMode: "local" }],
       loginModels: saved ? { [executor]: [accountModel] } : {},
     };
     const keyRunner = {
       id: "key-machine",
+      status: "online",
       ownerUserId: 1,
       runtimes: [{ provider: executor, authMode: "personal" }],
       loginModels: { [executor]: [accountModel] },
     };
+    let localStatus = "online";
     apiMock.mockImplementation(async (path, options) => {
-      if (path === "/api/runners?mine=1") return [localRunner, keyRunner];
+      if (path === "/api/runners?mine=1") return [{ ...localRunner, status: localStatus }, keyRunner];
       if (path === "/api/assistant/models") {
         const catalog = await original(path, options);
         return { ...catalog, engines: [{ id: executor, configured: true }], models: [gatewayModel] };
@@ -652,6 +736,19 @@ describe("conversation hooks", () => {
       act(() => result.current.setEffort("low"));
       await act(() => result.current.selectMachine(localRunner.id));
       act(() => result.current.setEffort("high"));
+
+      localStatus = "offline";
+      await act(() => result.current.refreshMachines());
+      expect(result.current.defaultRunnerId).toBe(localRunner.id);
+      expect(result.current.machineError).not.toBe("");
+      const writesBeforeBlockedSend = writeMock.mock.calls.length;
+      await act(async () => expect(await result.current.send({ text: "使用账号登录" })).toBe(false));
+      expect(writeMock.mock.calls.slice(writesBeforeBlockedSend)).toHaveLength(0);
+
+      localStatus = "online";
+      await act(() => result.current.refreshMachines());
+      expect(result.current.defaultRunnerId).toBe(localRunner.id);
+      expect(result.current.machineError).toBe("");
       await act(async () => expect(await result.current.send({ text: "使用账号登录" })).toBe(true));
       expect(writeMock).toHaveBeenCalledWith("/api/assistant/generations", expect.objectContaining({
         executor, model: accountModelID, effort: "high",

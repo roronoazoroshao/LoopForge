@@ -158,7 +158,7 @@ function runnerStatusLabel(status,lastSeen){
   const seen=lastSeen?` title="${escapeHTML(runnerLastSeen(lastSeen))}"`:'';
   return `<span class="runner-status${style}"${seen}><i aria-hidden="true"></i>${escapeHTML(label)}</span>`;
 }
-const runnerCLILabels={'claude-code':'Claude Code','codex':'Codex','codebuddy':'CodeBuddy',opencode:'OpenCode',cursor:'Cursor CLI',agy:'Antigravity',kimi:'Kimi Code',pi:'Pi',dsh:'DeepSeek Harness',zcode:'ZCode'};
+const runnerCLILabels={'claude-code':'Claude Code','codex':'Codex','codebuddy':'CodeBuddy',opencode:'OpenCode',cursor:'Cursor CLI',grok:'Grok Build',agy:'Antigravity',kimi:'Kimi Code',pi:'Pi',dsh:'DeepSeek Harness',zcode:'ZCode'};
 // Getters: the page language is read when the copy is shown, not when this file loads.
 const runnerAuthLabel={get local(){return lfT('账号登录','Account login')},personal:'API Key'};
 const runnerAuthDescription={
@@ -197,6 +197,29 @@ function runnerAuthHTML(runtime,key,busy,shared){
 }
 function runnerRuntimeHTML(runner,runtime,shared){
   const provider=runtime.provider,label=runnerCLILabels[provider];
+  if(runtime.capabilities?.includes('detected_only')){
+    if(provider==='grok'&&runtime.capabilities.includes('grok_account_probe')){
+      const key=escapeHTML(runner.id);
+      const busy=runnerRuntimeTests.has(runner.id+'|grok');
+      const disabled=busy||runner.status!=='online'?'disabled':'';
+      const chatSupported=runtime.capabilities.includes('grok_text');
+      const workspaceSupported=runtime.capabilities.includes('grok_acp_workspace');
+      const capabilityText=workspaceSupported
+        ?lfT('个人 Runner 文本对话和已停止的 LOOP ACP 工作区','Personal Runner text chat and stopped LOOP ACP workspace','Chat văn bản và ACP workspace của LOOP đã dừng trên Runner cá nhân')
+        :chatSupported
+        ?lfT('仅支持个人 Runner 文本对话','Personal Runner text chat only','Chỉ chat văn bản trên Runner cá nhân')
+        :lfT('仅账号及模型测试','Account and model test only','Chỉ kiểm tra tài khoản và LLM');
+      return `<div class="runner-runtime-row runner-grok-probe">
+        <span class="runner-runtime-label"><span class="runner-runtime-icon" aria-hidden="true">${huiIcon("terminal")}</span><span class="runner-runtime-name"><b>Grok Build</b><small>${escapeHTML(runtime.version||'')}</small><small>${capabilityText}</small></span></span>
+        <span class="runner-auth-fixed">OAuth</span>
+        ${shared?'':`<div class="runner-grok-actions"><button type="button" class="button ghost small" data-grok-login="${key}">${lfT('登录','Sign in','Đăng nhập')}</button><button type="button" class="button ghost small" data-grok-probe="${key}" data-grok-action="status" ${disabled}>${lfT('检查账号','Check account','Kiểm tra tài khoản')}</button>${runtime.capabilities.includes('grok_model_catalog')?`<button type="button" class="button ghost small" data-grok-probe="${key}" data-grok-action="models" ${disabled}>${lfT('获取模型列表','Load models','Tải danh sách model')}</button>` : ''}<button type="button" class="button ghost small" data-grok-probe="${key}" data-grok-action="test" title="${lfT('可能消耗账号额度','May consume account quota','Có thể sử dụng hạn mức tài khoản')}" ${disabled}>${lfT('测试模型','Test model','Test LLM')}</button></div>`}
+      </div>`;
+    }
+    return `<div class="runner-runtime-row off">
+      <span class="runner-runtime-label"><span class="runner-runtime-name"><b>${label}</b><small title="${escapeHTML(runtime.binaryPath||'')}">${escapeHTML(runtime.version||lfT('已发现','Detected','Đã phát hiện'))}</small></span></span>
+      <span class="runner-auth-fixed">${lfT('暂不支持执行','Execution not supported yet','Chưa hỗ trợ thực thi')}</span>
+    </div>`;
+  }
   const key=`${runner.id}|${provider}`,safeKey=escapeHTML(key);
   const testing=runnerRuntimeTests.has(key),updating=runnerMaintenancePending.has(key);
   const busy=testing||updating||runnerAuthChanges.has(key);
@@ -441,6 +464,11 @@ function renderRunnersView(){
       message:runnerKeyDescription(provider)
     });
   });
+  list.querySelectorAll('[data-grok-login]').forEach(btn=>btn.onclick=()=>afAlert({
+    title:'Grok Build — OAuth',
+    message:lfT('在 Runner 的系统账户下运行以下命令。使用独立登录目录，不读取已有 CLI 密钥。','Run these commands as the Runner OS user. A dedicated profile keeps your existing CLI login separate.','Chạy các lệnh sau bằng tài khoản hệ điều hành của Runner. Hồ sơ đăng nhập riêng không dùng phiên CLI hiện có.')+'\n\n'+grokAccountLoginCommand()
+  }));
+  list.querySelectorAll('[data-grok-probe]').forEach(btn=>btn.onclick=()=>probeGrokAccount(btn.dataset.grokProbe,btn.dataset.grokAction));
   list.querySelectorAll('[data-runner-runtime-menu]').forEach(btn=>{
     btn.onclick=()=>showRunnerRuntimeMenu(btn);
     btn.onkeydown=e=>{if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();showRunnerRuntimeMenu(btn,e.key==='ArrowUp')}};
@@ -545,6 +573,36 @@ async function setRunnerRuntimeAuth(runnerId,provider,authMode){
     runnerAuthChanges.delete(key);
     renderRunnersView();
   }
+}
+function grokAccountLoginCommand(){
+  return 'profile="$HOME/.loopforge-grok-account"\n(umask 077; mkdir -p "$profile/.grok") && cd "$profile" && env -i HOME="$profile" GROK_HOME="$profile/.grok" PATH="$PATH" LANG=C.UTF-8 GROK_DISABLE_AUTOUPDATER=1 grok login --device-auth';
+}
+async function probeGrokAccount(runnerId,action){
+  const key=runnerId+'|grok';
+  if(runnerRuntimeTests.has(key))return;
+  runnerRuntimeTests.add(key);renderRunnersView();
+  try{
+    const out=await api('/api/runners/runtimes/test',{method:'POST',silent:true,body:JSON.stringify({runnerId,provider:'grok',action})});
+    if(!out?.authenticated){toast(lfT('请先登录 Grok','Sign in to Grok first','Chưa đăng nhập Grok. Hãy dùng nút Đăng nhập.'),'err',5000);return}
+    if(action==='models'){
+      const models=Array.isArray(out.models)?out.models:[];
+      if(!models.length){toast(lfT('没有可用模型','No available models','Không có model khả dụng'),'err');return}
+      const runner=(state.runners||[]).find(item=>item.id===runnerId);
+      const grokRuntime=(runner?.runtimes||[]).find(item=>item.provider==='grok');
+      const chatSupported=!!grokRuntime?.capabilities?.includes('grok_text');
+      const workspaceSupported=!!grokRuntime?.capabilities?.includes('grok_acp_workspace');
+      const chatNote=workspaceSupported
+        ?lfT('支持已停止的 LOOP ACP 工作区；终端在隔离的临时快照中运行','Stopped LOOP ACP workspace is available; terminal runs on an isolated temporary snapshot','Hỗ trợ ACP workspace của LOOP đã dừng; terminal chạy trên snapshot cách ly tạm thời')
+        :chatSupported
+        ?lfT('模型可在 Chat 中使用；仅支持个人 Runner 文本对话','Models are available in Chat; text chat runs on your personal Runner','Model dùng được trong Chat; chỉ chat văn bản trên Runner cá nhân')
+        :lfT('当前 Runner 版本暂不支持 Chat 执行，请升级 Runner','Chat execution requires a newer Runner version','Runner hiện tại chưa hỗ trợ Chat; hãy nâng cấp Runner');
+      afAlert({title:'Grok Build — '+lfT('可用模型','Available models','Model khả dụng'),message:models.map(id=>String(id)+(id===out.defaultModel?' ('+lfT('默认','Default','Mặc định')+')':'')).join('\n')+'\n\n'+chatNote});
+      return
+    }
+    if(action==='test'&&!out.modelVerified){toast(lfT('模型未验证','Model not verified','Chưa xác minh LLM'),'err');return}
+    toast(action==='test'?lfT('Grok OAuth 模型测试通过','Grok OAuth model test passed','Kiểm thử Grok OAuth thành công'):lfT('Grok 账号已登录','Grok account signed in','Đã đăng nhập tài khoản Grok'),'ok');
+  }catch(err){toast(lfT('Grok 检查失败','Grok check failed','Kiểm tra Grok thất bại')+' — '+err.message,'err',5000)}
+  finally{runnerRuntimeTests.delete(key);renderRunnersView()}
 }
 async function testRunnerRuntime(runnerId,provider){
   const key=`${runnerId}|${provider}`;

@@ -889,6 +889,14 @@ func normalizeRunnerRuntimes(reported, existing []domain.RunnerRuntime) []domain
 	}
 	out := append([]domain.RunnerRuntime(nil), reported...)
 	for i := range out {
+		if slices.Contains(out[i].Capabilities, domain.RuntimeCapabilityDetectedOnly) {
+			out[i].Status = domain.RuntimeStatusDisabled
+			out[i].AuthMode = domain.RuntimeAuthPersonal
+			if out[i].SupportsGrokChat() {
+				out[i].AuthMode = domain.RuntimeAuthLocal
+			}
+			continue
+		}
 		previous := preferences[strings.ToLower(strings.TrimSpace(out[i].Provider))]
 		if previous.Status == domain.RuntimeStatusDisabled {
 			out[i].Status = domain.RuntimeStatusDisabled

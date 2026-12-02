@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -42,10 +43,46 @@ func (d *Daemon) conversationProcess(ctx context.Context, request domain.RunnerW
 			return domain.RunnerWorkspaceResponse{Status: 400, Code: domain.WorkspaceErrorConversationSetup, Error: "对话工作区只支持 Docker 或 native 沙箱"}
 		}
 	}
+	if req.GrokWorkspace != nil {
+		return d.startGrokWorkspace(ctx, root, workspace, request, req)
+	}
+	if request.RunID != "" && req.Operation != "poll" && req.Operation != "stop" {
+		release, ok := d.admitGrokWorkspaceAccess(requestGateKey(request))
+		if !ok {
+			return workspaceBusyResponse("ACP workspace is active or quarantined")
+		}
+		defer release()
+	}
+	if req.GrokText != nil {
+		if req.Operation != "start" || req.Command != nil || request.RunID != "" || req.Transient ||
+			req.Gateway != "" || req.Token != "" || len(req.Files) != 0 || req.Data != "" || req.EOF {
+			return domain.RunnerWorkspaceResponse{Status: 400, Code: domain.WorkspaceErrorConversationProcess, Error: "invalid typed Grok text request"}
+		}
+		binary := ""
+		for _, rt := range d.currentRuntimes() {
+			if rt.Provider == "grok" && slices.Contains(rt.Capabilities, domain.RuntimeCapabilityGrokText) && filepath.IsAbs(rt.BinaryPath) {
+				binary = rt.BinaryPath
+				break
+			}
+		}
+		if binary == "" {
+			return domain.RunnerWorkspaceResponse{Status: 409, Code: domain.WorkspaceErrorConversationProcess, Error: "Grok text transport is unavailable or requires a Runner update"}
+		}
+		result, err := d.conversationProcesses.StartGrokText(ctx, root, req.ID, binary, *req.GrokText)
+		if err != nil {
+			response := runnerWorkspaceError(err)
+			response.Code = domain.WorkspaceErrorConversationProcess
+			return response
+		}
+		return runnerWorkspacePayload(result)
+	}
 	d.conversationMu.Lock()
 	forward := d.conversationForward
 	d.conversationMu.Unlock()
-	if forward == nil {
+	// The typed text start was handled above. Generic asset mutation and
+	// input require a live tool relay; allow polling/stopping an existing
+	// process so a lost relay cannot strand a text-only turn or its cleanup.
+	if forward == nil && req.Operation != "poll" && req.Operation != "stop" {
 		return domain.RunnerWorkspaceResponse{Status: 400, Code: domain.WorkspaceErrorConversationProcess, Error: "conversation control channel unavailable"}
 	}
 	var factory runtime.ConversationSandboxFactory

@@ -112,8 +112,8 @@ type InvocationOptions struct {
 type CommandSpec struct {
 	// WorkingDir and OwnProcessGroup are used by durable conversation processes.
 	// The cwd is mounted at the same absolute path in host and Docker modes.
-	WorkingDir         string
-	OwnProcessGroup    bool
+	WorkingDir      string
+	OwnProcessGroup bool
 	// NetworkIsolated runs this single command in an ephemeral `--network none`
 	// Docker container mounted to the run workspace (no outbound network).
 	// Non-Docker and privileged sandboxes fail closed.
@@ -141,8 +141,13 @@ type CommandSpec struct {
 	// Project values are set just before launching a sandbox command.
 	projectCredentialEnv map[string]string
 	// Stdin is forwarded by local, Docker and remote conversation execution.
-	Stdin       io.Reader
-	environment map[string]string
+	Stdin io.Reader
+	// GrokText is an internal, typed execution descriptor consumed only by
+	// the Runner-backed text adapter; it is never serialized as a generic CLI.
+	GrokText *GrokTextExecution `json:"-"`
+	// GrokWorkspace uses a distinct typed ACP dispatch with a workspace lease.
+	GrokWorkspace *GrokTextExecution `json:"-"`
+	environment   map[string]string
 	// codeBuddySOPInput is the first frame of a CodeBuddy SOP's stdin stream.
 	// The protocol observer opens and owns the pipe on the executing machine.
 	codeBuddySOPInput []byte

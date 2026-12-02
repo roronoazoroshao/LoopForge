@@ -429,7 +429,7 @@ func (r Runner) SupportsProvider(provider string) bool {
 		return false
 	}
 	for _, rt := range r.Runtimes {
-		if strings.EqualFold(rt.Provider, provider) && rt.Status != RuntimeStatusDisabled {
+		if strings.EqualFold(rt.Provider, provider) && rt.Dispatchable() {
 			return true
 		}
 	}
@@ -471,7 +471,7 @@ func (r Runner) RuntimeAuthModeForUser(provider string, userID int64) string {
 
 func SupportsRunnerLogin(provider string) bool {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "codex", "claude-code", "agy":
+	case "codex", "claude-code", "agy", "grok":
 		return true
 	default:
 		return false
@@ -479,14 +479,31 @@ func SupportsRunnerLogin(provider string) bool {
 }
 
 const (
-	RuntimeStatusOnline            = "online"
-	RuntimeStatusOffline           = "offline"
-	RuntimeStatusDisabled          = "disabled"
-	RuntimeAuthLocal               = "local"
-	RuntimeAuthPersonal            = "personal"
-	RuntimeCapabilityManagedUpdate = "managed_update"
-	RuntimeCapabilityNativeUpdate  = "native_update"
+	RuntimeStatusOnline               = "online"
+	RuntimeStatusOffline              = "offline"
+	RuntimeStatusDisabled             = "disabled"
+	RuntimeAuthLocal                  = "local"
+	RuntimeAuthPersonal               = "personal"
+	RuntimeCapabilityManagedUpdate    = "managed_update"
+	RuntimeCapabilityNativeUpdate     = "native_update"
+	RuntimeCapabilityDetectedOnly     = "detected_only"
+	RuntimeCapabilityGrokAccountProbe = "grok_account_probe"
+	RuntimeCapabilityGrokModelCatalog = "grok_model_catalog"
+	RuntimeCapabilityGrokText         = "grok_text"
+	RuntimeCapabilityGrokWorkspace    = "grok_acp_workspace"
 )
+
+// SupportsGrokChat distinguishes the dedicated account-backed chat adapter
+// from workflow dispatch. Grok remains detected-only for ordinary tasks.
+func (rt RunnerRuntime) SupportsGrokChat() bool {
+	return rt.Provider == "grok" && slices.Contains(rt.Capabilities, RuntimeCapabilityGrokText)
+}
+
+// Dispatchable excludes recognized but not integrated runtimes, even if a
+// stale or modified status claims they are online.
+func (rt RunnerRuntime) Dispatchable() bool {
+	return rt.Status != RuntimeStatusDisabled && !slices.Contains(rt.Capabilities, RuntimeCapabilityDetectedOnly)
+}
 
 func (rt RunnerRuntime) SupportsCLIUpdate() bool {
 	for _, capability := range rt.Capabilities {
