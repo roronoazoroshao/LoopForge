@@ -1711,6 +1711,13 @@ export default function App() {
               <Participants session={chat.session} users={chat.users} />
             </>
           ) : null}
+          {!chat.local && !chat.readOnly && conversationStarted && !workspaceRunId && chat.grokWorkspaceSupported ? (
+            <HarnessSelect className="context-pill" value="" disabled={chat.busy || chat.sandboxBusy || !chat.grokWorkspaceRuns?.length}
+              ariaLabel={chatT("选择 ACP 工作区", "Chọn ACP workspace", "Select ACP workspace")}
+              placeholder={chat.grokWorkspaceRuns?.length ? chatT("选择 ACP LOOP", "Chọn LOOP ACP", "Select ACP LOOP") : chatT("没有可用的已停止 LOOP", "Không có LOOP đã dừng phù hợp", "No eligible stopped LOOP")}
+              options={(chat.grokWorkspaceRuns || []).map(run => ({ value: run.id, label: `${run.workflowSnapshot?.name || run.id} · ${run.id}` }))}
+              onChange={event => { if (event.target.value) void chat.selectGrokWorkspaceMode("workspace", event.target.value); }} />
+          ) : null}
           {!chat.local && !chat.readOnly && conversationStarted && workspaceRunId &&
             chat.executor === "grok" && (chat.grokWorkspaceSupported || chat.session?.runtimeMode === "workspace") ? (
             <button type="button" className="context-pill" disabled={chat.busy || chat.sandboxBusy}

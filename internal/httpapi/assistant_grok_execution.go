@@ -78,7 +78,7 @@ func (h *assistantHandlers) executeGrokTextConversation(ctx context.Context, s *
 		runID := s.workspaceRun()
 		validate := func() error {
 			run, ok := h.repo.RunState(runID)
-			if !ok || !borrowableSOPRun(run, s.ProjectID) || !sopStopped(run) || run.ExecutionContext.ExecutionRunnerID != s.ExecutionRunnerID {
+			if !ok || run.Kind != "" || !borrowableSOPRun(run, s.ProjectID) || !sopStopped(run) || run.ExecutionContext.ExecutionRunnerID != s.ExecutionRunnerID {
 				return errors.New("Grok ACP requires a stopped standalone LOOP on the personal Runner")
 			}
 			return nil
@@ -209,7 +209,7 @@ func (h *assistantHandlers) executeGrokTextConversation(ctx context.Context, s *
 
 func runnerHasGrokTextCapability(runner domain.Runner) bool {
 	for _, rt := range runner.Runtimes {
-		if rt.Provider == "grok" && slices.Contains(rt.Capabilities, domain.RuntimeCapabilityGrokText) {
+		if rt.SupportsGrokChat() {
 			return true
 		}
 	}

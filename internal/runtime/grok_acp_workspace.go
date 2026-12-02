@@ -58,10 +58,10 @@ type grokACPFrame struct {
 // schema observed on the pinned public Grok Build. The broker subsequently
 // enforces path, version, size and session checks on the actual fs RPC;
 // permission is not authority to bypass any of them.
-func grokACPWritePermission(b *ACPWorkspaceFileBroker, params json.RawMessage) map[string]string {
+func grokACPWritePermission(b *ACPWorkspaceFileBroker, params json.RawMessage) (map[string]string, string) {
 	deny := map[string]string{"outcome": "cancelled"}
 	if b == nil || len(params) > 6*acpWorkspaceMaxText+8192 {
-		return deny
+		return deny, "invalid broker or size"
 	}
 	var req struct {
 		SessionID string `json:"sessionId"`
@@ -74,8 +74,19 @@ func grokACPWritePermission(b *ACPWorkspaceFileBroker, params json.RawMessage) m
 			OptionID string `json:"optionId"`
 		} `json:"options"`
 	}
-	if json.Unmarshal(params, &req) != nil || req.SessionID != b.sessionID || req.ToolCall.Kind != "edit" || len(req.Options) > 8 {
-		return deny
+	if json.Unmarshal(params, &req) != nil || len(req.Options) > 8 {
+		return deny, "invalid permission envelope"
+	}
+	if req.SessionID != b.sessionID {
+		return deny, "foreign session"
+	}
+	if req.ToolCall.Kind != "edit" {
+		// Keep diagnostics categorical, never expose provider-controlled payloads.
+		switch req.ToolCall.Kind {
+		case "read", "execute", "delete", "move", "search", "think", "fetch", "switch_mode", "other":
+			return deny, "unsupported permission kind " + req.ToolCall.Kind
+		}
+		return deny, "unknown permission kind"
 	}
 	var raw struct {
 		Variant string  `json:"variant"`
@@ -85,30 +96,30 @@ func grokACPWritePermission(b *ACPWorkspaceFileBroker, params json.RawMessage) m
 	dec := json.NewDecoder(bytes.NewReader(req.ToolCall.RawInput))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&raw) != nil || raw.Variant != "Write" || raw.Content == nil || !acpWorkspaceText(*raw.Content) {
-		return deny
+		return deny, "unsupported write payload"
 	}
 	if _, err := b.relativePath(raw.Path); err != nil {
-		return deny
+		return deny, "disallowed write path"
 	}
 	id := ""
 	seen := map[string]bool{}
 	for _, opt := range req.Options {
 		if !grokACPNativeSession.MatchString(opt.OptionID) || seen[opt.OptionID] {
-			return deny
+			return deny, "invalid or duplicate option"
 		}
 		seen[opt.OptionID] = true
 		if opt.Kind != "allow_once" {
 			continue
 		}
 		if id != "" || !grokACPNativeSession.MatchString(opt.OptionID) {
-			return deny
+			return deny, "ambiguous allow-once option"
 		}
 		id = opt.OptionID
 	}
 	if id == "" {
-		return deny
+		return deny, "missing allow-once option"
 	}
-	return map[string]string{"outcome": "selected", "optionId": id}
+	return map[string]string{"outcome": "selected", "optionId": id}, ""
 }
 
 func runGrokACPProtocol(ctx context.Context, in io.Reader, out io.Writer, workspace, agentRoot string, turn GrokWorkspaceTurn, resumeID string, persist func(string) error, execute ACPTerminalExecutor, sink EventSink) (turnErr error) {
@@ -198,6 +209,7 @@ func runGrokACPProtocol(ctx context.Context, in io.Reader, out io.Writer, worksp
 		}
 	}
 	var answer strings.Builder
+	lastPermissionDenial := ""
 	session := ""
 	expected := "1"
 	defer func() {
@@ -262,8 +274,11 @@ func runGrokACPProtocol(ctx context.Context, in io.Reader, out io.Writer, worksp
 						result, callErr = terminal.Handle(ctx, frame.Method, frame.Params)
 					case frame.Method == "session/request_permission":
 						result = map[string]any{"outcome": map[string]string{"outcome": "cancelled"}}
+						lastPermissionDenial = "terminal active"
 						if !terminal.Active() {
-							result = map[string]any{"outcome": grokACPWritePermission(fsb, frame.Params)}
+							decision, reason := grokACPWritePermission(fsb, frame.Params)
+							lastPermissionDenial = reason
+							result = map[string]any{"outcome": decision}
 						}
 						callErr = nil
 					}
@@ -374,8 +389,24 @@ func runGrokACPProtocol(ctx context.Context, in io.Reader, out io.Writer, worksp
 			var result struct {
 				StopReason string `json:"stopReason"`
 			}
-			if json.Unmarshal(frame.Result, &result) != nil || result.StopReason != "end_turn" || strings.TrimSpace(answer.String()) == "" {
-				return fmt.Errorf("%w: turn did not complete", errGrokACPProtocol)
+			if json.Unmarshal(frame.Result, &result) != nil {
+				return fmt.Errorf("%w: malformed prompt result", errGrokACPProtocol)
+			}
+			if result.StopReason != "end_turn" {
+				// Only protocol-enumerated values are exposed; never echo arbitrary CLI text.
+				switch result.StopReason {
+				case "cancelled":
+					if lastPermissionDenial != "" {
+						return fmt.Errorf("%w: turn cancelled after permission denial (%s)", errGrokACPProtocol, lastPermissionDenial)
+					}
+					return fmt.Errorf("%w: turn ended with cancelled", errGrokACPProtocol)
+				case "max_tokens", "max_turn_requests", "refusal":
+					return fmt.Errorf("%w: turn ended with %s", errGrokACPProtocol, result.StopReason)
+				}
+				return fmt.Errorf("%w: unexpected stop reason", errGrokACPProtocol)
+			}
+			if strings.TrimSpace(answer.String()) == "" {
+				return fmt.Errorf("%w: turn ended without an assistant response", errGrokACPProtocol)
 			}
 			// Never publish a successful turn while terminal shutdown is
 			// unresolved. Close is idempotent and returns a fatal lease error.

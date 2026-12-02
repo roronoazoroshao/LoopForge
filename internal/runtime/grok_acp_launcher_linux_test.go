@@ -6,12 +6,15 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -222,5 +225,200 @@ func TestGrokACPRejectsUnifiedOrAliasedProfile(t *testing.T) {
 	}
 	if err := grokACPValidateProfile(alias, ""); err == nil {
 		t.Fatal("aliased text profile accepted")
+	}
+}
+
+func TestGrokACPSessionFilesJournalLifecycle(t *testing.T) {
+	profile, workspace := t.TempDir(), t.TempDir()
+	turn := GrokWorkspaceTurn{Model: "grok-4.7", SessionID: "12345678-1234-4234-8234-123456789012", Prompt: "test"}
+	binding, err := grokACPWorkspaceBinding(workspace, turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn.Resume = true
+	if _, err := openGrokACPSession(profile, workspace, binding, turn); !errors.Is(err, ErrGrokACPSessionMissing) {
+		t.Fatalf("missing resume: %v", err)
+	}
+	turn.Resume = false
+	f, err := openGrokACPSession(profile, workspace, binding, turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.native != "" || f.agent == "" {
+		t.Fatal("fresh session began with native ID")
+	}
+	if _, err := openGrokACPSession(profile, workspace, binding, turn); err == nil {
+		t.Fatal("duplicate fresh session accepted")
+	}
+	if err := persistGrokACPMapping(f.nativePath, binding, "bad id"); err == nil {
+		t.Fatal("invalid ID persisted")
+	}
+	if err := persistGrokACPMapping(f.nativePath, binding, "native-session"); err != nil {
+		t.Fatal(err)
+	}
+	if err := persistGrokACPMapping(f.nativePath, binding, "another-session"); err == nil {
+		t.Fatal("mapping overwritten")
+	}
+	turn.Resume = true
+	if _, err := openGrokACPSession(profile, workspace, binding, turn); err == nil {
+		t.Fatal("concurrent resume accepted")
+	}
+	f.close()
+	if _, err := openGrokACPSession(profile, workspace, "foreign-binding", turn); err == nil {
+		t.Fatal("foreign workspace mapping accepted")
+	}
+	resumed, err := openGrokACPSession(profile, workspace, binding, turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed.native != "native-session" || resumed.agent != f.agent {
+		t.Fatal("incorrect resume mapping")
+	}
+	resumed.close()
+	if err := os.Chmod(f.nativePath, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openGrokACPSession(profile, workspace, binding, turn); err == nil {
+		t.Fatal("public mapping accepted")
+	}
+	if err := os.Chmod(f.nativePath, 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := f.nativePath + "-link"
+	if err := os.Link(f.nativePath, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openGrokACPSession(profile, workspace, binding, turn); err == nil {
+		t.Fatal("hardlinked mapping accepted")
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(f.agent, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openGrokACPSession(profile, workspace, binding, turn); err == nil {
+		t.Fatal("public agent cwd accepted")
+	}
+	if err := os.Chmod(f.agent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.nativePath, []byte("bad json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openGrokACPSession(profile, workspace, binding, turn); err == nil {
+		t.Fatal("malformed mapping accepted")
+	}
+	if err := os.Chmod(profile+"-sessions", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openGrokACPSession(profile, workspace, binding, turn); err == nil {
+		t.Fatal("public state accepted")
+	}
+}
+
+func TestGrokACPPinnedBinaryRejectsDigestAndHardlinks(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "grok")
+	if err := os.WriteFile(bin, nil, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(bin, grokACPBinarySize); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(bin, 0500); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openGrokACPBinary(bin); err == nil || !strings.Contains(err.Error(), "digest") {
+		t.Fatalf("wrong digest: %v", err)
+	}
+	if err := os.Link(bin, bin+"-second"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openGrokACPBinary(bin); err == nil || !strings.Contains(err.Error(), "ownership") {
+		t.Fatalf("multi-link inode: %v", err)
+	}
+	if _, err := openGrokACPBinary("relative"); err == nil {
+		t.Fatal("relative binary accepted")
+	}
+}
+
+func TestGrokACPLauncherPreflightRejectsUnsafeInput(t *testing.T) {
+	root, profile := t.TempDir(), t.TempDir()
+	if err := os.Chmod(profile, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(profile, ".grok"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	turn := GrokWorkspaceTurn{Model: "grok-4.7", SessionID: "12345678-1234-4234-8234-123456789012", Prompt: "test"}
+	for _, tc := range []struct {
+		workspace, profile string
+		turn               GrokWorkspaceTurn
+	}{{root, profile, GrokWorkspaceTurn{}}, {"relative", profile, turn}, {filepath.Join(root, "missing"), profile, turn}, {root, "relative", turn}, {root, filepath.Join(root, "missing"), turn}, {root, profile, turn}} {
+		if err := RunGrokWorkspaceTurn(t.Context(), filepath.Join(root, "unverified"), tc.profile, tc.workspace, tc.turn, nil); err == nil {
+			t.Fatal("unsafe launcher input accepted")
+		}
+	}
+	args := strings.Join(grokACPAgentArgs(turn, root), " ")
+	for _, required := range []string{"--sandbox strict", "--permission-mode dontAsk", "--tools read_file,write,run_terminal_command", "--deny MCPTool(*)", "--no-subagents", "--disable-web-search", "agent --no-leader -m grok-4.7 stdio"} {
+		if !strings.Contains(args, required) {
+			t.Fatalf("missing restriction: %s", required)
+		}
+	}
+}
+
+func TestGrokACPCommandOnlyPublishesAfterVerifiedTeardown(t *testing.T) {
+	const good = `read -r line
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}'
+read -r line
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"native-session","models":{"currentModelId":"grok-4.7"}}}'
+read -r line
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"verified"}}}}' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+read -r line || true
+`
+	for _, tc := range []struct {
+		name, script string
+		cleanupErr   error
+		wantSuccess  bool
+		missing      bool
+	}{
+		{"success", good, nil, true, false},
+		{"cleanup failure", good, ErrACPTerminalCleanup, false, false},
+		{"bad protocol", "read -r line; printf 'bad\\n'", nil, false, false},
+		{"child failure", good + "exit 7\n", nil, false, false},
+		{"missing binary", "", nil, false, true},
+		{"missing binary cleanup failure", "", ErrACPTerminalCleanup, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			name, args := "/bin/sh", []string{"-c", tc.script}
+			if tc.missing {
+				name = filepath.Join(t.TempDir(), "missing")
+				args = nil
+			}
+			cmd := exec.CommandContext(ctx, name, args...)
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			cleaned, published := false, false
+			turn := GrokWorkspaceTurn{Model: "grok-4.7", SessionID: "12345678-1234-4234-8234-123456789012", Prompt: "test"}
+			err := runGrokACPCommand(ctx, cmd, t.TempDir(), t.TempDir(), turn, "", func(string) error { return nil }, func(context.Context, *os.Root, string, string, io.Writer) (int, error) { return 0, nil }, func() error { cleaned = true; return tc.cleanupErr }, func(ev domain.TelemetryEvent) {
+				if conversationStdoutTerminal(ev.Message) {
+					if !cleaned {
+						t.Error("result before cleanup")
+					}
+					published = true
+				}
+			})
+			if !cleaned || (err == nil) != tc.wantSuccess || published != tc.wantSuccess {
+				t.Fatalf("teardown or result incorrect: cleaned=%t published=%t err=%v", cleaned, published, err)
+			}
+			if tc.cleanupErr != nil && !errors.Is(err, ErrACPTerminalCleanup) {
+				t.Fatal("fatal teardown masked")
+			}
+		})
 	}
 }

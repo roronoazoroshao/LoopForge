@@ -167,6 +167,112 @@ func RunGrokWorkspaceTurn(ctx context.Context, binary, profile, workspace string
 	return runGrokWorkspaceTurn(ctx, binary, profile, workspace, turn, RunACPWorkspaceTerminal, sink)
 }
 
+// Session allocation is separate from launching the verified binary so the
+// owner-only journal lifecycle and failure paths can be regression-tested.
+type grokACPSessionFiles struct {
+	agent, nativePath, native string
+	lock                      *os.File
+}
+
+func (f *grokACPSessionFiles) close() {
+	_ = syscall.Flock(int(f.lock.Fd()), syscall.LOCK_UN)
+	_ = f.lock.Close()
+}
+func openGrokACPSession(profile, workspace, binding string, turn GrokWorkspaceTurn) (*grokACPSessionFiles, error) {
+	var err error
+	state := profile + "-sessions"
+	if err = os.Mkdir(state, 0700); err != nil && !os.IsExist(err) {
+		return nil, errors.New("cannot allocate ACP session state")
+	}
+	if grokPrivateDirectory(state) != nil {
+		return nil, errors.New("ACP session state is not private")
+	}
+	session := filepath.Join(state, turn.SessionID)
+	if !turn.Resume {
+		if err = os.Mkdir(session, 0700); err != nil {
+			return nil, errors.New("cannot allocate fresh ACP session")
+		}
+	}
+	if turn.Resume {
+		if _, e := os.Lstat(session); errors.Is(e, os.ErrNotExist) {
+			return nil, ErrGrokACPSessionMissing
+		}
+	}
+	if grokPrivateDirectory(session) != nil {
+		return nil, errors.New("ACP session is not private")
+	}
+	lock, err := os.Open(session)
+	if err != nil {
+		return nil, errors.New("cannot lock ACP session")
+	}
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		lock.Close()
+		return nil, errors.New("ACP session already running")
+	}
+	files := &grokACPSessionFiles{lock: lock}
+	ready := false
+	defer func() {
+		if !ready {
+			files.close()
+		}
+	}()
+	agent := filepath.Join(session, "agent")
+	nativePath := filepath.Join(session, "native-id")
+	native := ""
+	if turn.Resume {
+		info, e := os.Lstat(nativePath)
+		if e != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 512 {
+			return nil, errors.New("ACP session mapping unavailable")
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 {
+			return nil, errors.New("ACP session mapping ownership is invalid")
+		}
+		data, e := os.ReadFile(nativePath)
+		var mapping grokACPMapping
+		if e != nil || json.Unmarshal(data, &mapping) != nil || !grokACPNativeSession.MatchString(mapping.Native) || mapping.Binding != binding {
+			return nil, errors.New("ACP session mapping is invalid")
+		}
+		native = mapping.Native
+	} else if err = os.Mkdir(agent, 0700); err != nil {
+		return nil, errors.New("cannot allocate private ACP cwd")
+	}
+	if grokPrivateDirectory(agent) != nil {
+		return nil, errors.New("ACP cwd is not private")
+	}
+	// Verify workspace/agent separation before starting even a trusted CLI.
+	check, err := NewACPWorkspaceFileBroker(workspace, agent, "preflight")
+	if err != nil {
+		return nil, err
+	}
+	_ = check.Close()
+	files.agent, files.nativePath, files.native = agent, nativePath, native
+	ready = true
+	return files, nil
+}
+
+func persistGrokACPMapping(nativePath, binding, id string) error {
+	if !grokACPNativeSession.MatchString(id) {
+		return errGrokACPProtocol
+	}
+	mustMapping, e := json.Marshal(grokACPMapping{Native: id, Binding: binding})
+	if e != nil {
+		return e
+	}
+	f, e := os.OpenFile(nativePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
+	if e != nil {
+		return errors.New("cannot save ACP session mapping")
+	}
+	_, e = f.WriteString(string(mustMapping))
+	if e == nil {
+		e = f.Sync()
+	}
+	if closeErr := f.Close(); e == nil {
+		e = closeErr
+	}
+	return e
+}
+
 func runGrokWorkspaceTurn(ctx context.Context, binary, profile, workspace string, turn GrokWorkspaceTurn, execute ACPTerminalExecutor, sink EventSink) error {
 	if !turn.valid() || !filepath.IsAbs(profile) || !filepath.IsAbs(workspace) || execute == nil {
 		return errors.New("invalid Grok ACP workspace turn")
@@ -183,66 +289,12 @@ func runGrokWorkspaceTurn(ctx context.Context, binary, profile, workspace string
 		return err
 	}
 	defer bin.Close()
-	state := profile + "-sessions"
-	if err = os.Mkdir(state, 0700); err != nil && !os.IsExist(err) {
-		return errors.New("cannot allocate ACP session state")
-	}
-	if grokPrivateDirectory(state) != nil {
-		return errors.New("ACP session state is not private")
-	}
-	session := filepath.Join(state, turn.SessionID)
-	if !turn.Resume {
-		if err = os.Mkdir(session, 0700); err != nil {
-			return errors.New("cannot allocate fresh ACP session")
-		}
-	}
-	if turn.Resume {
-		if _, e := os.Lstat(session); errors.Is(e, os.ErrNotExist) {
-			return ErrGrokACPSessionMissing
-		}
-	}
-	if grokPrivateDirectory(session) != nil {
-		return errors.New("ACP session is not private")
-	}
-	lock, err := os.Open(session)
-	if err != nil {
-		return errors.New("cannot lock ACP session")
-	}
-	defer lock.Close()
-	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return errors.New("ACP session already running")
-	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-	agent := filepath.Join(session, "agent")
-	nativePath := filepath.Join(session, "native-id")
-	native := ""
-	if turn.Resume {
-		info, e := os.Lstat(nativePath)
-		if e != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 512 {
-			return errors.New("ACP session mapping unavailable")
-		}
-		stat, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 {
-			return errors.New("ACP session mapping ownership is invalid")
-		}
-		data, e := os.ReadFile(nativePath)
-		var mapping grokACPMapping
-		if e != nil || json.Unmarshal(data, &mapping) != nil || !grokACPNativeSession.MatchString(mapping.Native) || mapping.Binding != binding {
-			return errors.New("ACP session mapping is invalid")
-		}
-		native = mapping.Native
-	} else if err = os.Mkdir(agent, 0700); err != nil {
-		return errors.New("cannot allocate private ACP cwd")
-	}
-	if grokPrivateDirectory(agent) != nil {
-		return errors.New("ACP cwd is not private")
-	}
-	// Verify workspace/agent separation before starting even a trusted CLI.
-	check, err := NewACPWorkspaceFileBroker(workspace, agent, "preflight")
+	sessionFiles, err := openGrokACPSession(profile, workspace, binding, turn)
 	if err != nil {
 		return err
 	}
-	_ = check.Close()
+	defer sessionFiles.close()
+	agent, nativePath, native := sessionFiles.agent, sessionFiles.nativePath, sessionFiles.native
 	scratch, err := os.MkdirTemp("", "lf-grok-acp-prompt-")
 	if err != nil {
 		return errors.New("cannot allocate ACP turn scratch")
@@ -281,6 +333,13 @@ exec "$@"`
 	}
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Stderr = io.Discard
+	persist := func(id string) error { return persistGrokACPMapping(nativePath, binding, id) }
+	return runGrokACPCommand(ctx, cmd, workspace, agent, turn, native, persist, execute, func() error { return acpTerminalStopScope(scopeEnv, unit, scopePath) }, sink)
+}
+
+// Run only a launcher-prepared command. Buffer the successful result until
+// both the child and its verified scope have completed teardown.
+func runGrokACPCommand(ctx context.Context, cmd *exec.Cmd, workspace, agent string, turn GrokWorkspaceTurn, native string, persist func(string) error, execute ACPTerminalExecutor, cleanupScope func() error, sink EventSink) error {
 	in, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -293,31 +352,10 @@ exec "$@"`
 	if err = cmd.Start(); err != nil {
 		in.Close()
 		out.Close()
-		if cleanupErr := acpTerminalStopScope(scopeEnv, unit, scopePath); cleanupErr != nil {
+		if cleanupErr := cleanupScope(); cleanupErr != nil {
 			return cleanupErr
 		}
 		return errors.New("cannot start verified Grok ACP")
-	}
-	persist := func(id string) error {
-		if !grokACPNativeSession.MatchString(id) {
-			return errGrokACPProtocol
-		}
-		mustMapping, e := json.Marshal(grokACPMapping{Native: id, Binding: binding})
-		if e != nil {
-			return e
-		}
-		f, e := os.OpenFile(nativePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
-		if e != nil {
-			return errors.New("cannot save ACP session mapping")
-		}
-		_, e = f.WriteString(string(mustMapping))
-		if e == nil {
-			e = f.Sync()
-		}
-		if closeErr := f.Close(); e == nil {
-			e = closeErr
-		}
-		return e
 	}
 	// System policy is conveyed using ACP session _meta, not a CLI prompt flag
 	// or lower-priority user text.
@@ -347,7 +385,7 @@ exec "$@"`
 			waitErr = errors.New("ACP shutdown timed out")
 		}
 	}
-	if cleanupErr := acpTerminalStopScope(scopeEnv, unit, scopePath); cleanupErr != nil {
+	if cleanupErr := cleanupScope(); cleanupErr != nil {
 		return cleanupErr
 	}
 	if protocolErr != nil {

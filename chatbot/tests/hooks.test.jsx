@@ -606,7 +606,7 @@ describe("conversation hooks", () => {
     }
   });
 
-  test("enters and leaves Grok ACP only for the opted-in bound personal Runner", async () => {
+  test("binds an existing LOOP and enters/leaves Grok ACP with the opted-in personal Runner", async () => {
     const originalAPI = apiMock.getMockImplementation();
     const originalWrite = writeMock.getMockImplementation();
     const runner = {
@@ -615,28 +615,29 @@ describe("conversation hooks", () => {
     };
     let session = {
       id: "s1", userId: 1, projectId: "p1", title: "ACP test", executor: "grok", model: "grok:grok-4.7",
-      workspaceRunId: "loop-1", runtimeMode: "platform", executionTarget: { pool: "runner", runnerId: runner.id },
+      runtimeMode: "platform", executionTarget: { pool: "runner", runnerId: runner.id },
       messages: [{ role: "user", content: "edit workspace" }],
     };
     apiMock.mockImplementation(async (path, options) => {
       if (path.startsWith("/api/runners?")) return [runner];
       if (path.startsWith("/api/runners/default?")) return { runnerId: runner.id, online: true };
       if (path.split("?")[0] === "/api/assistant/sessions/s1") return session;
+      if (path === "/api/runs?projectId=p1") return [{ id: "loop-1", status: "succeeded", executionContext: { projectId: "p1", executionRunnerId: runner.id, runnerWorkspaceLayout: "shared" } }];
       if (path === "/api/runs/loop-1") return { workflowSnapshot: {}, executionContext: { executionRunnerId: runner.id } };
       return originalAPI(path, options);
     });
     writeMock.mockImplementation(async (path, body) => {
       if (path === "/api/runners/" + runner.id + "/models/probe") return { models: [{ id: "grok-4.7", name: "Grok 4.7" }] };
-      if (path === "/api/assistant/sessions/s1/mode") return session = { ...session, runtimeMode: body.mode };
+      if (path === "/api/assistant/sessions/s1/mode") return session = { ...session, runtimeMode: body.mode, workspaceRunId: body.workspaceRunId || session.workspaceRunId };
       return originalWrite(path, body);
     });
     history.replaceState({}, "", "/?session=s1");
     const view = renderHook(useChat);
     try {
-      await waitFor(() => expect(view.result.current).toMatchObject({ executor: "grok", grokWorkspaceSupported: true }));
-      await act(async () => expect(await view.result.current.selectGrokWorkspaceMode("workspace")).toBe(true));
+      await waitFor(() => expect(view.result.current).toMatchObject({ executor: "grok", grokWorkspaceSupported: true, grokWorkspaceRuns: [expect.objectContaining({ id: "loop-1" })] }));
+      await act(async () => expect(await view.result.current.selectGrokWorkspaceMode("workspace", "loop-1")).toBe(true));
       expect(view.result.current.session.runtimeMode).toBe("workspace");
-      expect(writeMock).toHaveBeenCalledWith("/api/assistant/sessions/s1/mode", { mode: "workspace" }, "PUT");
+      expect(writeMock).toHaveBeenCalledWith("/api/assistant/sessions/s1/mode", { mode: "workspace", workspaceRunId: "loop-1" }, "PUT");
       await act(async () => expect(await view.result.current.selectGrokWorkspaceMode("platform")).toBe(true));
       expect(view.result.current.session.runtimeMode).toBe("platform");
     } finally {

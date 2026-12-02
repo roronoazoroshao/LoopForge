@@ -239,7 +239,10 @@ func TestGrokACPPermissionOnlyDelegatedWrite(t *testing.T) {
 		{"unknown variant", `{"sessionId":"native","toolCall":{"kind":"edit","rawInput":{"variant":"Delete","file_path":"input.txt","content":"after"}},"options":[{"optionId":"yes","kind":"allow_once"}]}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := grokACPWritePermission(b, json.RawMessage(tc.params))
+			got, reason := grokACPWritePermission(b, json.RawMessage(tc.params))
+			if tc.allow != (reason == "") {
+				t.Fatal("permission diagnostic mismatch")
+			}
 			if tc.allow && (got["outcome"] != "selected" || got["optionId"] != "yes") {
 				t.Fatalf("allowed operation rejected: %v", got)
 			}
@@ -278,5 +281,29 @@ func TestGrokACPProtocolUsesSystemRoleMetadata(t *testing.T) {
 		if f["method"] == "session/prompt" && strings.Contains(line, turn.SystemPrompt) {
 			t.Fatal("system policy appended to user prompt")
 		}
+	}
+}
+
+func TestGrokACPProtocolRejectsIncompleteAndUnsafePromptResults(t *testing.T) {
+	prefix := []string{`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}`, `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"native-session","models":{"currentModelId":"grok-4.7"}}}`}
+	turn := GrokWorkspaceTurn{Model: "grok-4.7", SessionID: "12345678-1234-4234-8234-123456789abc", Prompt: "hello"}
+	for _, tc := range []struct{ reason, result, want string }{
+		{"malformed", `"not-an-object"`, "malformed prompt result"},
+		{"empty", `{"stopReason":"end_turn"}`, "without an assistant response"},
+		{"cancelled", `{"stopReason":"cancelled"}`, "permission denial (unsupported write payload)"},
+		{"max_tokens", `{"stopReason":"max_tokens"}`, "max_tokens"},
+		{"unrecognized", `{"stopReason":"secret-untrusted-provider-data"}`, "unexpected stop reason"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			frames := append([]string{}, prefix...)
+			if tc.reason == "cancelled" {
+				frames = append(frames, `{"jsonrpc":"2.0","id":"permission","method":"session/request_permission","params":{"sessionId":"native-session","toolCall":{"kind":"edit","rawInput":{"variant":"Delete","file_path":"input.txt","content":"untrusted"}},"options":[{"kind":"allow_once","optionId":"yes"}]}}`)
+			}
+			frames = append(frames, `{"jsonrpc":"2.0","id":3,"result":`+tc.result+`}`)
+			err := runGrokACPProtocol(t.Context(), strings.NewReader(strings.Join(frames, "\n")+"\n"), io.Discard, t.TempDir(), t.TempDir(), turn, "", nil, func(context.Context, *os.Root, string, string, io.Writer) (int, error) { return 0, nil }, nil)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "secret-untrusted-provider-data") || strings.Contains(err.Error(), "untrusted") {
+				t.Fatalf("unexpected safe diagnostic: %v", err)
+			}
+		})
 	}
 }

@@ -1118,6 +1118,9 @@ func (h *assistantHandlers) turnPromptWithBudget(req assistantRequest, sourceRoo
 	if resume {
 		return context + assistantUnfinishedTurnNote(req.Messages) + "\n用户：\n" + assistantSteerPrefix(req.Messages) + lastAssistantUserContent(req.Messages)
 	}
+	if engine, _ := assistantModelEngine(req.Model); req.workspaceMode && engine == "grok" {
+		return context + "\n对话：\n" + formatAssistantHistoryForPrompt(req.Messages, maxRunes, maxMessageRunes)
+	}
 	sourceInfo := "源码快照未配置，不得声称已阅读代码。"
 	if files, err := assistantSourceFiles(sourceRoot); err == nil {
 		data, _ := json.Marshal(files)

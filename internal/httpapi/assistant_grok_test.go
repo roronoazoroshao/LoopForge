@@ -343,27 +343,67 @@ func TestGrokWorkspaceModeGate(t *testing.T) {
 	if err := h.repo.PutRun(run); err != nil {
 		t.Fatal(err)
 	}
-	session := domain.AssistantSession{ID: "acp-mode-chat", UserID: owner.ID, ProjectID: "workbench", Model: "grok:grok-4.7", WorkspaceRunID: run.ID, RuntimeMode: domain.AssistantModePlatform, ExecutionTarget: &domain.AssistantExecutionTarget{Pool: domain.ExecutionModeRunner, RunnerID: runner.ID}}
+	session := domain.AssistantSession{ID: "acp-mode-chat", UserID: owner.ID, ProjectID: "workbench", Model: "grok:grok-4.7", RuntimeMode: domain.AssistantModePlatform, ExecutionTarget: &domain.AssistantExecutionTarget{Pool: domain.ExecutionModeRunner, RunnerID: runner.ID}}
 	if err := h.repo.PutAssistantSession(owner.ID, session); err != nil {
 		t.Fatal(err)
 	}
-	call := func(mode string) int {
-		c, rec := workbenchContext(owner, "PUT", "/api/assistant/sessions/"+session.ID+"/mode", bytes.NewBufferString(`{"mode":"`+mode+`"}`))
+	call := func(mode, runID string) int {
+		c, rec := workbenchContext(owner, "PUT", "/api/assistant/sessions/"+session.ID+"/mode", bytes.NewBufferString(`{"mode":"`+mode+`","workspaceRunId":"`+runID+`"}`))
 		c.Params = gin.Params{{Key: "id", Value: session.ID}}
 		h.sessionMode(c)
 		return rec.Code
 	}
-	if got := call(domain.AssistantModeWorkspace); got != 409 {
+	if got := call(domain.AssistantModeWorkspace, run.ID); got != 409 {
 		t.Fatalf("text-only mode gate status=%d", got)
 	}
 	runner.Runtimes[0].Capabilities = append(runner.Runtimes[0].Capabilities, domain.RuntimeCapabilityGrokWorkspace)
 	if err := h.repo.PutRunner(runner); err != nil {
 		t.Fatal(err)
 	}
-	if got := call(domain.AssistantModeWorkspace); got != 200 {
+	for _, tc := range []struct {
+		name   string
+		change func(*domain.Run)
+	}{
+		{"wrong project", func(r *domain.Run) { r.ExecutionContext.ProjectID = "other-project" }},
+		{"wrong runner", func(r *domain.Run) { r.ExecutionContext.ExecutionRunnerID = "another-runner" }},
+		{"running", func(r *domain.Run) { r.Status = "running" }},
+		{"child", func(r *domain.Run) { r.ExecutionContext.ParentRunID = "parent" }},
+	} {
+		bad := run
+		bad.ID = "acp-denied-" + strings.ReplaceAll(tc.name, " ", "-")
+		tc.change(&bad)
+		if err := h.repo.PutRun(bad); err != nil {
+			t.Fatal(err)
+		}
+		if got := call(domain.AssistantModeWorkspace, bad.ID); got != 409 {
+			t.Fatalf("%s: status %d", tc.name, got)
+		}
+		unbound, _ := h.repo.AssistantSession(owner.ID, session.ID)
+		if unbound.WorkspaceRunID != "" || unbound.Mode() != domain.AssistantModePlatform {
+			t.Fatalf("%s changed binding", tc.name)
+		}
+	}
+	if got := call(domain.AssistantModeWorkspace, run.ID); got != 200 {
 		t.Fatalf("ACP mode gate status=%d", got)
 	}
-	if got := call(domain.AssistantModePlatform); got != 200 {
+	bound, _ := h.repo.AssistantSession(owner.ID, session.ID)
+	if bound.WorkspaceRunID != run.ID || bound.Mode() != domain.AssistantModeWorkspace {
+		t.Fatal("workspace and mode were not bound atomically")
+	}
+	if got := call(domain.AssistantModePlatform, ""); got != 200 {
 		t.Fatalf("exit workspace status=%d", got)
+	}
+}
+
+func TestGrokChatRegistrationKeepsLocalAuthWithoutWorkflowDispatch(t *testing.T) {
+	rt := domain.RunnerRuntime{Provider: "grok", Status: domain.RuntimeStatusOnline, Capabilities: []string{domain.RuntimeCapabilityDetectedOnly, domain.RuntimeCapabilityGrokText, domain.RuntimeCapabilityGrokWorkspace}}
+	got := normalizeRunnerRuntimes([]domain.RunnerRuntime{rt}, nil)[0]
+	if got.AuthMode != domain.RuntimeAuthLocal || got.Dispatchable() || got.Status != domain.RuntimeStatusDisabled {
+		t.Fatal("Grok local chat capability lost or workflow dispatch enabled")
+	}
+	rt.Capabilities = []string{domain.RuntimeCapabilityDetectedOnly}
+	got = normalizeRunnerRuntimes([]domain.RunnerRuntime{rt}, nil)[0]
+	if got.AuthMode != domain.RuntimeAuthPersonal || got.Dispatchable() {
+		t.Fatal("unsupported Grok enabled")
 	}
 }

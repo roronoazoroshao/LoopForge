@@ -100,7 +100,19 @@ activation, upgrade to an unverified binary, or generic host-shell fallback.
   native LOOP checkout, poll result, and lease removal. No platform user data.
 - HTTP API test: frozen run envelope, typed start and poll, lease preparation,
   and rejection of text-only Runner capability (mock authenticated control
-  connection). Full deployed API/UI-to-Runner flow remains a rollout gate.
+  connection). An ordinary project Grok chat can select a stopped LOOP from
+  its same personal Runner; mode and workspace bind atomically. Wrong project,
+  Runner, running or child LOOP are rejected. The chat hook exercises the
+  selection and return to text. Shared project chat checkpoints are separated
+  by ACP mode, workspace and model. The opt-in authenticated HTTP-to-Runner integration fixture executed a real
+  read, write and terminal command successfully, with verified lease cleanup.
+  Other live attempts were correctly denied and cancelled when the CLI requested
+  an unsupported permission kind. There is no automatic replay or native
+  fallback. Full deployed UI smoke, repeatability and checkpoint recovery remain
+  rollout gates. Registration/heartbeat tests verify dedicated Grok chat local
+  auth without enabling workflow dispatch. Offline journal/child teardown tests
+  cover verified binary rejection, ownership, resume lock, mapping integrity,
+  permission diagnostics, and suppression of a result on uncertain teardown.
 - Race tests cover broker paths, real terminal cancellation, mount and inode
   hardening, terminal teardown poisoning and typed conversation pool.
   Regression test verifies active and quarantined Runner lease fencing,

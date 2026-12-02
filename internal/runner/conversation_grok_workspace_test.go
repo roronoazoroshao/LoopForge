@@ -2,11 +2,14 @@ package runner
 
 import (
 	"agentflow/internal/domain"
+	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -136,4 +139,238 @@ func TestGrokWorkspaceManualTaskUsesActualOwnerGate(t *testing.T) {
 			t.Fatalf("manual task gate=%q", got)
 		}
 	}
+}
+
+// This opt-in integration exercise uses the real HTTP router, authenticated
+// owner session, daemon control connection and pinned Grok CLI. All platform
+// records and source files live in temporary test storage.
+func TestGrokACPHTTPRunnerLive(t *testing.T) {
+	if os.Getenv("LOOPFORGE_GROK_ACP_LIVE_TEST") != "1" {
+		t.Skip("requires authenticated public Grok profile")
+	}
+	bin, profile := os.Getenv("LOOPFORGE_GROK_ACP_TEST_BIN"), os.Getenv("LOOPFORGE_GROK_ACP_TEST_PROFILE")
+	if bin == "" || profile == "" {
+		t.Fatal("test binary/profile required")
+	}
+	t.Setenv("AGENTFLOW_AUTH_REQUIRED", "true")
+	t.Setenv("AGENTFLOW_SCHEDULER_ENABLED", "false")
+	t.Setenv("AGENTFLOW_BROWSER", "off")
+	t.Setenv("AGENTFLOW_ASSISTANT_SESSION_DIR", t.TempDir())
+	server, st, _ := newDaemonTestServer(t)
+	client := &http.Client{Timeout: 3 * time.Minute}
+	var cookie *http.Cookie
+	call := func(method, route string, body any) (int, []byte, []*http.Cookie) {
+		t.Helper()
+		payload, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := http.NewRequest(method, server.URL+route, strings.NewReader(string(payload)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", server.URL)
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		resp, err := client.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, data, resp.Cookies()
+	}
+	status, _, cookies := call("POST", "/api/auth/register", map[string]string{"login": "grok-acp-live-owner", "password": "test-only-fresh-password-12"})
+	if status != 200 || len(cookies) == 0 {
+		t.Fatalf("test login status %d", status)
+	}
+	cookie = cookies[0]
+	owner, ok := st.UserByLoginName("grok-acp-live-owner")
+	if !ok {
+		t.Fatal("test owner missing")
+	}
+	const projectID, runID, chatID = "grok-acp-project", "grok-acp-loop", "grok-acp-chat"
+	if err := st.PutProject(domain.Project{ID: projectID, Name: "Grok ACP live fixture", OwnerID: owner.ID}); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	daemon, err := New(Config{ServerURL: server.URL, BootstrapToken: "boot-secret", StatePath: filepath.Join(t.TempDir(), "state.json"), Name: "grok-acp-live", DefaultWorkspaceRoot: root, MaxConcurrency: 1, HeartbeatInterval: time.Second, LongPollTimeout: time.Second, DisableAutoUpdate: true, DisableRunSandboxReuse: true, GrokACPBinary: bin, GrokACPProfile: profile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = daemon.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Error("live test Runner did not stop")
+		}
+	})
+	var row domain.Runner
+	waitFor(t, 70*time.Second, "actual ACP Runner registration", func() bool {
+		for _, r := range st.Runners() {
+			if r.Name == "grok-acp-live" && r.Status == domain.RunnerStatusOnline {
+				row = r
+				return true
+			}
+		}
+		return false
+	})
+	capOK := false
+	for _, r := range row.Runtimes {
+		if r.Provider == "grok" {
+			for _, cap := range r.Capabilities {
+				if cap == domain.RuntimeCapabilityGrokWorkspace {
+					capOK = true
+				}
+			}
+		}
+	}
+	if !capOK {
+		t.Fatal("actual opted-in Runner did not advertise ACP workspace")
+	}
+	row.OwnerUserID = owner.ID
+	if err := st.PutRunner(row); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetDefaultRunner(owner.ID, row.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	run := domain.Run{ID: runID, Status: "succeeded", WorkflowSnapshot: domain.WorkflowDefinition{SandboxProfileID: repo.TestNativeSandboxID}, ExecutionContext: domain.TelemetryContext{ProjectID: projectID, ExecutionMode: domain.ExecutionModeRunner, ExecutionRunnerID: row.ID, RunnerWorkspaceLayout: domain.RunnerWorkspaceLayoutShared}, Nodes: map[string]*domain.NodeRun{}}
+	if err := st.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "runs", runID, "workspace")
+	if err := os.MkdirAll(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	nonce := fmt.Sprintf("lf-http-acp-%d", time.Now().UnixNano())
+	if err := os.WriteFile(filepath.Join(path, "input.txt"), []byte(nonce), 0600); err != nil {
+		t.Fatal(err)
+	}
+	execution := &domain.AssistantExecutionTarget{Pool: domain.ExecutionModeRunner, RunnerID: row.ID}
+	session := domain.AssistantSession{ID: chatID, UserID: owner.ID, ProjectID: projectID, Title: "ACP live fixture", Model: "grok:grok-4.7", Executor: "grok", RuntimeMode: domain.AssistantModePlatform, ExecutionTarget: execution}
+	if err := st.PutAssistantSession(owner.ID, session); err != nil {
+		t.Fatal(err)
+	}
+	status, data, _ := call("PUT", "/api/assistant/sessions/"+chatID+"/mode", map[string]string{"mode": "workspace", "workspaceRunId": runID})
+	if status != 200 {
+		t.Fatalf("bind failed (%d): %s", status, data)
+	}
+	status, data, _ = call("POST", "/api/assistant/chat", map[string]any{"sessionId": chatID, "projectId": projectID, "model": "grok:grok-4.7", "executor": "grok", "executionTarget": execution, "messages": []map[string]string{{"role": "user", "content": "Read input.txt using delegated read_file, write its exact contents to output.txt using delegated Write. Wait for the write to finish then run cat output.txt using delegated terminal and report its output."}}})
+	if status != 200 {
+		t.Fatalf("actual ACP HTTP turn failed (%d): %s", status, data)
+	}
+	edited, err := os.ReadFile(filepath.Join(path, "output.txt"))
+	if err != nil || strings.TrimSpace(string(edited)) != nonce || !strings.Contains(string(data), nonce) {
+		t.Fatalf("HTTP turn did not verify delegated source edit and output (response=%s)", data)
+	}
+	if daemon.grokWorkspaceQuarantined(runID) {
+		t.Fatal("successful HTTP turn retained Runner lease")
+	}
+	// The HTTP reply hands its lease off to background checkpointing; keep
+	// the fixture Runner alive until that save finishes.
+	waitFor(t, 40*time.Second, "workspace checkpoint lease handoff", func() bool {
+		meta, ok := st.WorkspaceCheckpoint(runID)
+		return ok && meta.LeaseToken == ""
+	})
+	meta, _ := st.WorkspaceCheckpoint(runID)
+	if meta.Error != "" || meta.SavedAt == nil {
+		t.Fatalf("workspace checkpoint not saved: %s", meta.Error)
+	}
+	t.Log("authenticated HTTP mode bind, chat, actual Runner control, real file/terminal and cleanup passed")
+}
+
+func TestGrokWorkspaceTypedRequestRejectsUnsupportedAndUnverified(t *testing.T) {
+	t.Setenv("AGENTFLOW_BROWSER", "off")
+	root := t.TempDir()
+	d := &Daemon{cfg: Config{DefaultWorkspaceRoot: root, DisableRunSandboxReuse: true, GrokACPBinary: filepath.Join(root, "fake-grok"), GrokACPProfile: filepath.Join(root, "profile")}}
+	if err := os.MkdirAll(filepath.Join(d.cfg.GrokACPProfile, ".grok"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	workspace := filepath.Join(root, "runs", "loop", "workspace")
+	if err := os.MkdirAll(workspace, 0700); err != nil {
+		t.Fatal(err)
+	}
+	request := domain.RunnerWorkspaceRequest{RunID: "loop", RunStatus: "succeeded", WorkspaceLayout: domain.RunnerWorkspaceLayoutShared, Sandbox: &domain.RunnerSandboxSpec{Profile: domain.SandboxProfile{Driver: domain.SandboxDriverNative}}}
+	id, err := runtime.NewConversationProcessID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := strings.Repeat("d", 64)
+	start := runtime.ConversationProcessRequest{Operation: "start", ID: id, SessionKey: key, GrokWorkspace: &runtime.GrokWorkspaceTurn{Model: "grok-4.7", SessionID: "12345678-1234-4234-8234-123456789012", Prompt: "test"}}
+	for _, mutate := range []func(*domain.RunnerWorkspaceRequest, *runtime.ConversationProcessRequest){
+		func(r *domain.RunnerWorkspaceRequest, c *runtime.ConversationProcessRequest) { c.Token = "secret" },
+		func(r *domain.RunnerWorkspaceRequest, c *runtime.ConversationProcessRequest) {
+			c.Command = &runtime.ConversationCommand{}
+		},
+		func(r *domain.RunnerWorkspaceRequest, c *runtime.ConversationProcessRequest) { r.RunStatus = "running" },
+		func(r *domain.RunnerWorkspaceRequest, c *runtime.ConversationProcessRequest) { r.RunKind = "workspace" },
+		func(r *domain.RunnerWorkspaceRequest, c *runtime.ConversationProcessRequest) {
+			r.WorkspaceRunID = "different"
+		},
+		func(r *domain.RunnerWorkspaceRequest, c *runtime.ConversationProcessRequest) { r.Sandbox = nil },
+	} {
+		r, c := request, start
+		mutate(&r, &c)
+		if res := d.startGrokWorkspace(t.Context(), root, workspace, r, c); res.Status != 400 {
+			t.Fatalf("unexpected invalid request status %d", res.Status)
+		}
+	}
+	d.cfg.DisableRunSandboxReuse = false
+	if res := d.startGrokWorkspace(t.Context(), root, workspace, request, start); res.Status != 409 {
+		t.Fatalf("sandbox reuse gate %d", res.Status)
+	}
+	d.cfg.DisableRunSandboxReuse = true
+	marker, _ := d.grokWorkspaceMarker(request.RunID)
+	if err := os.MkdirAll(filepath.Dir(marker), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if res := d.startGrokWorkspace(t.Context(), root, workspace, request, start); res.Status == 200 {
+		t.Fatal("active marker ignored")
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	bad := start
+	bad.ID = "bad"
+	if res := d.startGrokWorkspace(t.Context(), root, workspace, request, bad); res.Status != 400 {
+		t.Fatal("invalid process ID accepted")
+	}
+	request.Conversation = conversationRequest(t, start)
+	if res := d.conversationProcess(t.Context(), request); res.Status != 200 {
+		t.Fatalf("typed start rejected: %+v", res)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for ctx.Err() == nil {
+		request.Conversation = conversationRequest(t, runtime.ConversationProcessRequest{Operation: "poll", ID: id, SessionKey: key})
+		res := d.conversationProcess(ctx, request)
+		if res.Status != 200 {
+			t.Fatalf("poll: %+v", res)
+		}
+		var result runtime.ConversationProcessResult
+		if err := json.Unmarshal(res.Payload, &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Done {
+			if result.Error == "" || d.grokWorkspaceQuarantined(request.RunID) {
+				t.Fatal("unverified binary succeeded or leaked lease")
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("unverified CLI did not terminate")
 }
