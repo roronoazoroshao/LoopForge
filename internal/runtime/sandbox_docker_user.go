@@ -96,19 +96,24 @@ func readDockerContainerPasswd(ctx context.Context, name string) (string, error)
 }
 
 type dockerPasswdBuffer struct {
-	bytes.Buffer
+	// Do not embed bytes.Buffer: its promoted ReadFrom method would let
+	// io.Copy bypass Write and retain unbounded subprocess output.
+	buf      bytes.Buffer
 	limit    int
 	overflow bool
 }
 
+func (b *dockerPasswdBuffer) Bytes() []byte  { return b.buf.Bytes() }
+func (b *dockerPasswdBuffer) String() string { return b.buf.String() }
+
 func (b *dockerPasswdBuffer) Write(p []byte) (int, error) {
 	// Drain excess bytes without retaining them; the deadline bounds a hostile
 	// or unresponsive daemon, and overflow is always rejected by the caller.
-	if len(p) > b.limit-b.Len() {
+	if len(p) > b.limit-b.buf.Len() {
 		b.overflow = true
 		return len(p), nil
 	}
-	_, _ = b.Buffer.Write(p)
+	_, _ = b.buf.Write(p)
 	return len(p), nil
 }
 
