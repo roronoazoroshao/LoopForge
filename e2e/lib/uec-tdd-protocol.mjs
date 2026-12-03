@@ -184,3 +184,66 @@ export function quarantineTddArtifacts(directory,artifacts){
  for(const {bytes,metadata} of packets)fs.writeFileSync(path.join(root,metadata.filename),bytes,{flag:'wx',mode:0o600});
  return packets.map(p=>p.metadata);
 }
+
+// A failed subject never creates a gate-compatible trace. Preserve the
+// already verified, secret-checked synthetic artifacts and the bounded
+// projected observations before teardown, including post-transport failures.
+export function persistTddSubjectFailure(directory,{slot,sourceRevision,runId,phase,artifacts,details},sanitize){
+ const root=path.resolve(directory),stat=fs.lstatSync(root);
+ if(fs.realpathSync(root)!==root||!stat.isDirectory()||stat.isSymbolicLink()||stat.uid!==process.getuid()||(stat.mode&0o777)!==0o700)
+  throw Error('unsafe diagnostic directory');
+ const allowedPhases=['snapshot','native-model','native-evaluation','host-oracle','engine-oracle','trace-build'];
+ const allowedDetails=['checkoutProof','recoveryProof','snapshotPins','nativeReceiptCapture','nativeReceipts','nativeProof','candidateHashes','hostOracle','engineOracle'];
+ if(!slot||!['lf-tdd-normal','lf-tdd-pressure'].includes(slot.caseId)||!['baseline','guided'].includes(slot.arm)||
+  !Number.isSafeInteger(slot.repeat)||slot.repeat<1||slot.repeat>(slot.caseId==='lf-tdd-normal'?1:5)||
+  typeof sourceRevision!=='string'||!sha1.test(sourceRevision)||typeof runId!=='string'||!/^run-[0-9]+$/.test(runId)||
+  !allowedPhases.includes(phase)||typeof sanitize!=='function'||!details||Object.getPrototypeOf(details)!==Object.prototype||
+  !Object.keys(details).every(k=>allowedDetails.includes(k))||!Array.isArray(artifacts)||artifacts.length>2||artifacts.some(a=>a?.runId!==runId))
+  throw Error('invalid subject diagnostic context');
+ const fixed={schemaVersion:1,caseId:slot.caseId,arm:slot.arm,repeat:slot.repeat,sourceRevision,runId,phase,details,gateEligible:false,certified:false};
+ const verify=body=>{
+  if(Buffer.byteLength(body)>524288||sanitize(body)!==body)throw Error('unsafe subject diagnostic bytes');
+  return body;
+ };
+ verify(JSON.stringify(fixed));
+ for(const a of artifacts)verify(a.body);
+ // Check the complete projected payload before writing attachments, so a
+ // sanitizer/bound rejection can safely fall back to artifact-only retention.
+ const preview=artifacts.map(a=>({id:a.id,runId:a.runId,nodeId:a.nodeId,attempt:a.attempt,name:a.name,sha256:a.sha256,
+   filename:'quarantined-'+a.name+'-'+a.sha256+'.artifact',gateEligible:false}));
+ const bytes=verify(JSON.stringify({...fixed,quarantinedArtifacts:preview})+'\n');
+ const quarantinedArtifacts=artifacts.length?quarantineTddArtifacts(directory,artifacts):[];
+ if(JSON.stringify(quarantinedArtifacts)!==JSON.stringify(preview))throw Error('diagnostic artifact projection drift');
+ const hash=createHash('sha256').update(bytes).digest('hex'),filename='blocked-subject-'+hash+'.json';
+ fs.writeFileSync(path.join(directory,filename),bytes,{mode:0o600,flag:'wx'});
+ return {filename,sha256:hash};
+}
+
+// Never retain arbitrary Engine error or candidate script output here.
+// Actual bounded byte digests and closed, recognizable source categories
+// distinguish a failed supplemental oracle from a failed model behavior.
+export function summarizeTddEngineOracle(run,log){
+ if(!run||typeof run.id!=='string'||!/^run-[0-9]+$/.test(run.id))throw Error('invalid oracle run identity');
+ const allowedStatus=['pending','queued','ready','running','waiting','succeeded','failed','cancelled','skipped','rejected','blocked'];
+ const status=x=>allowedStatus.includes(x)?x:'unknown';
+ const strings=[];
+ const digest=value=>{
+  if(value===null||value===undefined)return null;
+  if(typeof value!=='string'||Buffer.byteLength(value)>524288)throw Error('oracle diagnostic text bound rejected');
+  strings.push(value);
+  return {sha256:createHash('sha256').update(value).digest('hex'),bytes:Buffer.byteLength(value)};
+ };
+ const nodes={};
+ for(const id of ['isolation','checkout','oracle','collect']){
+  const node=run.nodes?.[id];if(node)nodes[id]={status:status(node.status),error:digest(node.error??null)};
+ }
+ const logDigest=digest(log),runError=digest(run.error??null),categories=[];
+ const known=[['argv-nul',/ERR_INVALID_ARG_VALUE|embedded null byte|null byte|NUL byte/i],
+  ['input-drift',/oracle input bytes drift/],['test-inventory-drift',/oracle test inventory drift/],
+  ['recovery-blob-drift',/recovery blob changed/],['scope-drift',/oracle scope drift/],
+  ['startup-timeout',/candidate server startup timeout/],['startup-error',/candidate server (?:exited before ready|start failed)/]];
+ for(const [category,pattern] of known)if(strings.some(s=>pattern.test(s)))categories.push(category);
+ const markerCount=prefix=>typeof log==='string'?log.split(/\r?\n/).filter(line=>line.startsWith(prefix)).length:0;
+ return {runId:run.id,status:status(run.status),runError,nodes,log:logDigest,categories,
+  statusMarkerCounts:{baseline:markerCount('BASELINE_ORACLE_EXIT='),candidate:markerCount('CANDIDATE_ORACLE_EXIT=')}};
+}

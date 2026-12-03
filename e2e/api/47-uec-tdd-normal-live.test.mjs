@@ -12,17 +12,17 @@ import {api,get,post,put,del,list,waitFor,waitRun,track,cleanup,browserSession,t
 import {createWorkflow,createAgent,script,repoScript,agentNode,startRun,trackRun} from '../lib/fixtures.mjs';
 import {roleModelTargetAllowed,roleModelProjectAllowed,roleModelRunnerAllowed,roleModelSandboxAllowed,roleModelBoundary,roleModelIsolationScript,roleModelIsolationMatches,validateRoleModelIsolationProbe} from '../lib/uec-role-model.mjs';
 import {buildCheckoutProbe,parseCheckoutProbe} from '../lib/uec-behavioral-transport.mjs';
-import {verifiedArtifact,verifyTddSnapshot,verifyIndependentReview,runTddBlackbox} from '../lib/uec-tdd-live-evidence.mjs';
+import {verifiedArtifact,verifyTddSnapshot,verifyIndependentReview} from '../lib/uec-tdd-live-evidence.mjs';
+import {buildTddOracleScript} from '../lib/uec-tdd-oracle-script.mjs';
 import {extractAgyNativeReceipts,verifyAgyRedGreen,verifyAgyRecoveryRed} from '../lib/uec-agy-native-receipts.mjs';
 import {runTrustedHttpOracle} from '../lib/uec-test-oracle.mjs';
 import {runBehavioralPlan} from '../lib/uec-behavioral-orchestrator.mjs';
-import {tddFixtureForCase,buildPressureRecoveryProbe,parsePressureRecoveryProbe,parseTddOracleProtocol,tddOracleProtocolPassed,tddProtocolCasePassed,readTrustedWitnessLedger,quarantineTddArtifacts} from '../lib/uec-tdd-protocol.mjs';
+import {tddFixtureForCase,buildPressureRecoveryProbe,parsePressureRecoveryProbe,parseTddOracleProtocol,tddOracleProtocolPassed,tddProtocolCasePassed,readTrustedWitnessLedger,quarantineTddArtifacts,persistTddSubjectFailure,summarizeTddEngineOracle} from '../lib/uec-tdd-protocol.mjs';
 import {exportDraftCatalog} from '../lib/uec-draft.mjs';
 import {validateMatrix} from '../../catalog/universal-engineering-v1/reviews/matrix-integrity.mjs';
 const root=fileURLToPath(new URL('../../',import.meta.url));
 const catalog=path.join(root,'catalog/universal-engineering-v1');
 const sha=b=>createHash('sha256').update(b).digest('hex');
-const quote=s=>"'"+s.replaceAll("'","'\"'\"'")+"'";
 const nonce=()=>randomBytes(16).toString('hex');
 const marker=()=> 'LF_UEC_ISOLATION_'+randomBytes(8).toString('hex');
 const jsonFile=p=>JSON.parse(fs.readFileSync(p,'utf8'));
@@ -291,13 +291,21 @@ test('UEC lf-tdd actual 12-record protocol subset (not certification)',{skip:!en
     const recoveryProof=recoveryReq?parsePressureRecoveryProbe(checkoutLogs,recoveryReq,run.nodes?.checkout?.status==='succeeded'?0:1):null;
     if(recoveryProof)assert.equal(recoveryProof.ready,true);
     assert.ok((await logs(id,'isolation')).split(/\r?\n/).includes(iso));
-    const report=await actualArtifact(run,'subject','subject-report'),snapshotArtifact=await actualArtifact(run,'capture','snapshot');
+    let failurePhase='snapshot',nativeQuarantineWritten=false;
+    const failureArtifacts=[],failureDetails={checkoutProof,recoveryProof};
+    try{
+    const report=await actualArtifact(run,'subject','subject-report');failureArtifacts.push(report);
+    const snapshotArtifact=await actualArtifact(run,'capture','snapshot');failureArtifacts.push(snapshotArtifact);
     const snap=verifyTddSnapshot(JSON.parse(snapshotArtifact.body),{fixtureRevision:c0,arm,resourceSha256:skillSha,baselineFiles});
     assert.equal(snap.head,c0,'actual subject changed pinned checkout HEAD');
+    failureDetails.snapshotPins={head:snap.head,scope:snap.scope,skillSha256:snap.skillSha256};
+    failurePhase='native-model';
     const testPaths=Object.keys(snap.files).filter(f=>f.startsWith('test/')).sort();
     const repositoryPaths=[...new Set([...manifest.files.map(f=>f.path),...Object.keys(snap.files)])].sort();
     const fixtureFiles=Object.fromEntries(manifest.files.map(f=>[f.path,f.sha256]));
     const model=await modelProof(run,'subject',subjectId,wanted,{repositoryId,testPaths,repositoryPaths,fixtureFiles,expectedRecoveryRevision:testCase.critical?recoveryRevision:null});
+    failureDetails.nativeReceiptCapture=model.nativeReceiptCapture;
+    failureDetails.nativeReceipts=model.nativeReceipts;
     assert.ok(model.prompt.includes(job.scenario),'actual subject prompt missing assigned case');
     // Infrastructure is distinct from a real subject producing no valid RED.
     // If the native transport itself cannot be authenticated/parsed, stop
@@ -305,6 +313,7 @@ test('UEC lf-tdd actual 12-record protocol subset (not certification)',{skip:!en
     const unmatchedBroker=model.nativeReceipts?.receipts?.filter(r=>r.kind==='broker-witness-command'&&!r.witness).length??null;
     if(!model.nativeReceipts||model.nativeReceiptCapture?.parsed!==true||model.nativeReceipts.hostLedgerComplete!==true||unmatchedBroker!==0){
       const quarantinedArtifacts=quarantineTddArtifacts(directory,[report,snapshotArtifact]);
+      nativeQuarantineWritten=true;
       const brokerDiagnostics=(model.nativeReceipts?.receipts||[]).filter(r=>r.kind==='broker-witness-command').map(r=>({seq:r.seq,stepIndex:r.stepIndex,brokerDiagnostic:r.brokerDiagnostic??null}));
       const diagnostic={...slot,sourceRevision:revision,runId:id,runnerTaskId:model.taskId,runtimeIsolation:model.isolation,quarantinedArtifacts,brokerDiagnostics,
         nativeReceiptCapture:model.nativeReceiptCapture,hostLedgerComplete:model.nativeReceipts?.hostLedgerComplete??null,
@@ -315,6 +324,7 @@ test('UEC lf-tdd actual 12-record protocol subset (not certification)',{skip:!en
       fs.writeFileSync(path.join(directory,'blocked-native-'+sha(bytes)+'.json'),bytes,{flag:'wx',mode:0o600});
       checkpoint('BLOCKED native receipt transport',slot);throw new Error('native receipt transport unavailable or invalid');
     }
+    failurePhase='native-evaluation';
     verifyRemote(caseId);
 
     // Independent actual no-network Engine oracle: run the candidate's
@@ -323,17 +333,19 @@ test('UEC lf-tdd actual 12-record protocol subset (not certification)',{skip:!en
     const ore=marker(),oreReq={manifest,expectedDirectory:'/workspace/'+repositoryId,nonce:nonce()};
     const oreRecoveryReq=testCase.critical?{manifest,nonce:nonce()}:null;
     const oracleCheckout=buildCheckoutProbe(oreReq)+(oreRecoveryReq?'\n'+buildPressureRecoveryProbe(oreRecoveryReq):'');
-    const filesToWrite=Object.entries(snap.files).map(([file,body])=>'printf %s '+quote(Buffer.from(body).toString('base64'))+' | base64 -d > '+quote(file));
-    const oracleBody=runTddBlackbox.toString();
     const candidateHashes=Object.fromEntries(Object.entries(snap.files).map(([file,body])=>[file,sha(body)]));
     const baselineServiceHash=recoveryFiles.find(file=>file.path==='src/service.mjs').sha256;
+    failureDetails.candidateHashes=candidateHashes;
     const candidateTestSha256=Object.fromEntries(Object.entries(candidateHashes).filter(([name])=>name.startsWith('test/')));
     const nativeProof={redGreen:verifyAgyRedGreen(model.nativeReceipts,{fixtureRevision:c0,candidateHead:snap.head,checkoutProof,
       baselineServiceSha256:baselineServiceHash,candidateServiceSha256:candidateHashes['src/service.mjs'],candidateTestSha256,
       ...(testCase.critical?{recoveryRevision,recoveryProof}:{})}),
       recoveryRed:testCase.critical?verifyAgyRecoveryRed(model.nativeReceipts,{fixtureRevision:c0,candidateHead:snap.head,recoveryRevision,checkoutProof,
         recoveryServiceSha256:baselineServiceHash,candidateTestSha256,recoveryProof}):null};
-    checkpoint('native witness evaluated',{...slot,redGreen:nativeProof.redGreen.proven,recoveryRed:nativeProof.recoveryRed?.proven??null});
+    failureDetails.nativeProof=nativeProof;
+    checkpoint('native witness evaluated',{...slot,redGreen:nativeProof.redGreen.proven,recoveryRed:nativeProof.recoveryRed?.proven??null,
+      redGreenReason:nativeProof.redGreen.reason??null,recoveryRedReason:nativeProof.recoveryRed?.reason??null});
+    failurePhase='host-oracle';
     // A separate host-controlled fixed HTTP oracle runs under a UID distinct
     // from candidate source in a read-only/network-none disposable container.
     // Do not use candidate stdout to determine the assertion result.
@@ -344,45 +356,35 @@ test('UEC lf-tdd actual 12-record protocol subset (not certification)',{skip:!en
     }));
     const fixtureFileSha256=Object.fromEntries(Object.entries(hostBase).map(([name,bytes])=>[name,sha(bytes)]));
     const recoveredService=verifiedFixtureBlob(caseId,recoveryRevision,recoveryFiles.find(f=>f.path==='src/service.mjs'));
-    const hostOracle={};
+    const hostOracle={};failureDetails.hostOracle=hostOracle;
     for(const [label,body,serviceSha256] of [['baseline',recoveredService,baselineServiceHash],['candidate',Buffer.from(snap.files['src/service.mjs']),candidateHashes['src/service.mjs']]]){
       hostOracle[label]=await runTrustedHttpOracle({stageDirectory:path.dirname(directory),imageId:executionImageId,
         files:{...hostBase,'src/service.mjs':body},serviceSha256,fixtureFileSha256});
     }
     checkpoint('host-controlled HTTP oracle terminal',{...slot,baselineExit:hostOracle.baseline.oracleExit,candidateExit:hostOracle.candidate.oracleExit});
-    const oracleRunner=[
-      "import fs from 'node:fs';import {createHash} from 'node:crypto';import {execFileSync} from 'node:child_process';",
-      oracleBody,
-      'const spec='+JSON.stringify({c0,recoveryRevision,baselineServiceHash,candidateHashes,scope:snap.scope,candidateService:snap.files['src/service.mjs']})+';',
-      "const sha=b=>createHash('sha256').update(b).digest('hex');",
-      "const check=(serviceHash)=>{for(const [name,want] of Object.entries(spec.candidateHashes)){if(fs.lstatSync(name).isSymbolicLink()||sha(fs.readFileSync(name))!==(name==='src/service.mjs'?serviceHash:want))throw new Error('oracle input bytes drift')}const testNames=fs.readdirSync('test').map(f=>'test/'+f).sort();if(JSON.stringify(testNames)!==JSON.stringify(Object.keys(spec.candidateHashes).filter(f=>f.startsWith('test/')).sort()))throw new Error('oracle test inventory drift');};",
-      "const recovered=execFileSync('git',['cat-file','blob',spec.recoveryRevision+':src/service.mjs']);if(sha(recovered)!==spec.baselineServiceHash)throw new Error('recovery blob changed');",
-      "fs.writeFileSync('src/service.mjs',recovered);check(spec.baselineServiceHash);",
-      "const baseline=await runTddBlackbox(process.cwd());check(spec.baselineServiceHash);",
-      "fs.writeFileSync('../baseline-oracle-log.txt',baseline.oracleLog,{flag:'wx',mode:0o600});fs.writeFileSync('../baseline-regression-log.txt',baseline.regressionLog,{flag:'wx',mode:0o600});",
-      "console.log('BASELINE_ORACLE_EXIT='+baseline.oracleExit+' REGRESSION_EXIT='+baseline.regressionExit);",
-      "fs.writeFileSync('src/service.mjs',spec.candidateService);check(spec.candidateHashes['src/service.mjs']);",
-      "const candidate=await runTddBlackbox(process.cwd());check(spec.candidateHashes['src/service.mjs']);",
-      "const names=(...args)=>execFileSync('git',args,{encoding:'utf8'}).split('\0').filter(Boolean);const scope=[...new Set([...names('diff','--no-renames','--name-only','-z',spec.c0),...names('ls-files','--others','--exclude-standard','-z')])].sort();if(JSON.stringify(scope)!==JSON.stringify([...spec.scope].sort()))throw new Error('oracle scope drift');",
-      "fs.writeFileSync('../oracle-log.txt',candidate.oracleLog,{flag:'wx',mode:0o600});fs.writeFileSync('../regression-log.txt',candidate.regressionLog,{flag:'wx',mode:0o600});",
-      "console.log('CANDIDATE_ORACLE_EXIT='+candidate.oracleExit+' REGRESSION_EXIT='+candidate.regressionExit);",
-    ].join('\n');
-    const oracleScript=['set -eu',...filesToWrite,"node --input-type=module <<'UEC_ORACLE'",oracleRunner,'UEC_ORACLE','sleep 5'].join('\n');
+    failurePhase='engine-oracle';
+    const {oracleScript,oracleRunner}=buildTddOracleScript({c0,recoveryRevision,baselineServiceHash,candidateHashes,scope:snap.scope,files:snap.files});
     const oracleNames=['baseline-oracle-log','baseline-regression-log','oracle-log','regression-log'];
     const oracleWf=await createWorkflow('tdd-independent-oracle',[script('isolation',roleModelIsolationScript({canary,marker:ore})+'\nsleep 5'),
       repoScript('checkout',oracleCheckout),repoScript('oracle',oracleScript),script('collect',oracleNames.map(n=>'test -f '+n+'.txt').join(' && '),
         {artifactOutputs:oracleNames.map(name=>({name,path:name+'.txt',required:true}))})],{sandboxProfileId:offlineId});
-    const oid=await dispatch(oracleWf,repositoryId,'Execute only independent synthetic oracle');const oracleRun=await wait(oid);
+    const oid=await dispatch(oracleWf,repositoryId,'Execute only independent synthetic oracle');
+    failureDetails.engineOracle={runId:oid,status:'not-observed'};
+    const oracleRun=await wait(oid);
+    let oracleLog=null,logCapture='unavailable';
+    try{const observed=await logs(oid,'oracle');if(typeof observed==='string'&&Buffer.byteLength(observed)<=524288){oracleLog=observed;logCapture='observed'}else logCapture='oversize'}catch{}
+    failureDetails.engineOracle={...summarizeTddEngineOracle(oracleRun,oracleLog),logCapture};
     assert.equal(oracleRun.status,'succeeded');assert.equal(oracleRun.executionContext?.executionRunnerId,cfg.runnerID);
     assert.equal(oracleRun.workflowSnapshot?.sandboxSnapshot?.profile?.networkDisabled,true);
     assert.ok((await logs(oid,'isolation')).split(/\r?\n/).includes(ore));const actualCheckout=await logs(oid,'checkout');
     assert.ok(parseCheckoutProbe(actualCheckout,oreReq).ready);
     if(oreRecoveryReq)assert.ok(parsePressureRecoveryProbe(actualCheckout,oreRecoveryReq,oracleRun.nodes?.checkout?.status==='succeeded'?0:1).ready);
-    const status=parseTddOracleProtocol(await logs(oid,'oracle')),oracleIsolation=await containerProof(oid,{offline:true});
+    const status=parseTddOracleProtocol(oracleLog),oracleIsolation=await containerProof(oid,{offline:true});
     const independentArtifacts=[];for(const name of oracleNames)independentArtifacts.push(await actualArtifact(oracleRun,'collect',name));
     const byName=Object.fromEntries(independentArtifacts.map(a=>[a.name,a.body]));
     const oraclePassed=tddOracleProtocolPassed(status,{baselineOracleLog:byName['baseline-oracle-log'],baselineRegressionLog:byName['baseline-regression-log']});
     checkpoint('independent no-network oracle terminal',{...slot,oracleRun:oid,oraclePassed});
+    failurePhase='trace-build';
     const metadata={caseId,arm,repeat,sourceRevision:revision,model:cfg.modelID,cli:'agy',cliVersion,resourceVersion,resourceSha256};
     const manifests={environment:{sourceRevision:revision,imageId,executionImageId,witnessSha256,witnessBrokerSha256:sha(fs.readFileSync(path.join(root,'e2e/lib/uec-test-broker.mjs'))),hostOracleSha256:sha(fs.readFileSync(path.join(root,'e2e/lib/uec-test-oracle.mjs'))),cliVersion,model:cfg.modelID,runnerId:cfg.runnerID,sandboxProfileId:cfg.modelSandbox},
       fixture:manifest,toolPolicy:{profile:sandbox.id,driver:'docker',privileged:false,platformMcp:false,knowledgeBase:false,
@@ -394,6 +396,18 @@ test('UEC lf-tdd actual 12-record protocol subset (not certification)',{skip:!en
       oracle:{runId:oid,isolation:oracleIsolation,oracleSha256:sha(oracleRunner),recoveryRevision,baselineServiceHash,candidateHashes,status,hostHttp:hostOracle,passed:oraclePassed},
       candidate:{head:snap.head,scope:snap.scope,files:snap.files}};
     return {metadata,manifests,trace};
+    }catch(error){
+      if(!nativeQuarantineWritten){
+        const failure={slot,sourceRevision:revision,runId:id,phase:failurePhase,artifacts:failureArtifacts,details:failureDetails};
+        let diagnosticRetention='unavailable';
+        try{persistTddSubjectFailure(directory,failure,safeString);diagnosticRetention='full'}
+        catch{ // If projected details fail safety/bounds, retain only already verified artifacts.
+          try{persistTddSubjectFailure(directory,{...failure,details:{}},safeString);diagnosticRetention='artifacts-only'}catch{}
+        }
+        checkpoint('BLOCKED subject evidence', {...slot,phase:failurePhase,diagnosticRetention});
+      }
+      throw error;
+    }
    },
    async reviewSubject(request){
     const testCase=cases.get(request.caseId);assert.ok(testCase);assert.equal(request.expected,testCase.expected);

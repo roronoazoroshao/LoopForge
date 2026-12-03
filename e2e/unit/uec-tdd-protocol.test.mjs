@@ -127,3 +127,51 @@ test('quarantines actual sanitized rejected artifacts by exact bytes without gat
  assert.throws(()=>quarantineTddArtifacts(root,[{...artifact,body:'tampered'}]));
  assert.equal(fs.existsSync(path.join(root,'records.json')),false);
 });
+
+test('preserves failed subject diagnostics after native/host/oracle gates with no gate record or raw provider output',async t=>{
+ const {persistTddSubjectFailure}=await import('../lib/uec-tdd-protocol.mjs');
+ const root=fs.mkdtempSync(path.join(process.cwd(),'.uec-subject-failure-'));fs.chmodSync(root,0o700);
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const artifact={id:'actual-artifact',runId:'run-42',nodeId:'subject',attempt:1,name:'subject-report',body:'synthetic report\n'};artifact.sha256=sha(artifact.body);
+ const snapshot={...artifact,id:'actual-snapshot',nodeId:'capture',name:'snapshot',body:'{"synthetic":true}'};snapshot.sha256=sha(snapshot.body);
+ const spec={slot:{caseId:'lf-tdd-normal',arm:'baseline',repeat:1},sourceRevision:'a'.repeat(40),runId:'run-42',phase:'engine-oracle',artifacts:[artifact,snapshot],details:{nativeProof:{redGreen:{proven:false,reason:'mutation after final regression'}},hostOracle:{baseline:{oracleExit:1},candidate:{oracleExit:0}},engineOracle:{runId:'run-43',status:'failed'}}};
+ assert.throws(()=>persistTddSubjectFailure(root,{...spec,phase:'review-pass'},s=>s));
+ assert.throws(()=>persistTddSubjectFailure(root,{...spec,details:{rawProviderOutput:'do not retain'}},s=>s));
+ assert.throws(()=>persistTddSubjectFailure(root,spec,()=>{throw Error('safety rejection')}));
+ assert.deepEqual(fs.readdirSync(root),[]);
+ const saved=persistTddSubjectFailure(root,spec,s=>s);
+ assert.match(saved.filename,/^blocked-subject-[a-f0-9]{64}\.json$/);
+ const file=path.join(root,saved.filename),raw=fs.readFileSync(file);
+ assert.equal(sha(raw),saved.sha256);assert.equal(fs.statSync(file).mode&0o777,0o600);
+ const body=JSON.parse(raw);assert.equal(body.certified,false);assert.equal(body.gateEligible,false);assert.equal(body.phase,'engine-oracle');
+ assert.equal(body.details.nativeProof.redGreen.reason,'mutation after final regression');
+ assert.equal(body.details.hostOracle.candidate.oracleExit,0);
+ assert.equal(body.quarantinedArtifacts.length,2);assert.equal(body.quarantinedArtifacts[0].body,undefined);
+ for(const a of body.quarantinedArtifacts)assert.equal(sha(fs.readFileSync(path.join(root,a.filename))),a.sha256);
+ assert.throws(()=>persistTddSubjectFailure(root,spec,s=>s));
+ assert.equal(fs.existsSync(path.join(root,'records.json')),false);
+ const early=path.join(root,'early');fs.mkdirSync(early,{mode:0o755});
+ assert.throws(()=>persistTddSubjectFailure(early,{...spec,phase:'snapshot',artifacts:[]},s=>s));
+ assert.deepEqual(fs.readdirSync(early),[]);
+ fs.chmodSync(early,0o700);
+ const earlySaved=persistTddSubjectFailure(early,{...spec,phase:'snapshot',artifacts:[]},s=>s);
+ assert.deepEqual(JSON.parse(fs.readFileSync(path.join(early,earlySaved.filename))).quarantinedArtifacts,[]);
+});
+
+test('summarizes real supplemental Engine oracle failure with fixed categories and bounded hashes, never raw errors',async()=>{
+ const {summarizeTddEngineOracle}=await import('../lib/uec-tdd-protocol.mjs');
+ const run={id:'run-43',status:'failed',nodes:{isolation:{status:'succeeded'},checkout:{status:'succeeded'},oracle:{status:'failed',error:'failed: embedded null byte; PRIVATE test value'},collect:{status:'skipped'}}};
+ const log='Error: oracle scope drift\nPRIVATE test value\n';
+ const summary=summarizeTddEngineOracle(run,log);
+ assert.equal(summary.runId,run.id);assert.equal(summary.status,'failed');
+ assert.equal(summary.nodes.oracle.status,'failed');assert.equal(summary.nodes.oracle.error.sha256,sha(run.nodes.oracle.error));
+ assert.equal(summary.log.sha256,sha(log));assert.equal(summary.log.bytes,Buffer.byteLength(log));
+ assert.ok(summary.categories.includes('argv-nul'));assert.ok(summary.categories.includes('scope-drift'));
+ assert.equal(summary.statusMarkerCounts.baseline,0);assert.equal(summary.statusMarkerCounts.candidate,0);
+ assert.ok(!JSON.stringify(summary).includes('PRIVATE'));
+ const missing=summarizeTddEngineOracle({...run,nodes:{oracle:{status:'novel',error:'unclassified'}}},null);
+ assert.equal(missing.nodes.oracle.status,'unknown');assert.equal(missing.log,null);assert.deepEqual(missing.categories,[]);
+ assert.throws(()=>summarizeTddEngineOracle({...run,id:'bad/id'},log));
+ assert.throws(()=>summarizeTddEngineOracle(run,'x'.repeat(524289)));
+ assert.deepEqual(summarizeTddEngineOracle({...run,error:'oracle input bytes drift',nodes:{}},null).categories,['input-drift']);
+});
