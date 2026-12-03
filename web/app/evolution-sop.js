@@ -1181,6 +1181,52 @@ function evoSOPCalloutHTML(d) {
   return '';
 }
 
+// Translate deterministic scorer.go reasons at display time; captures may
+// contain user-owned names, artifact paths or raw tool diagnostics.
+function evoSOPDeductionCopy(d) {
+  const value = d.reason || d.label || '';
+  if (window.lfLang?.() === 'zh') return value;
+  let m;
+  const t = (en,vi) => lfT(value,en,vi);
+  if ((m = value.match(/^运行终态为 (.+)，扣 (\d+) 分$/s))) {
+    return t(`Run final status: ${m[1]}; deduct ${m[2]} pts`,`Trạng thái kết thúc: ${m[1]}; trừ ${m[2]} điểm`);
+  }
+  if ((m = value.match(/^节点「(.+)」(返工|重试) (\d+) 次，扣 (\d+) 分$/s))) {
+    return t(`Node “${m[1]}”: ${m[2]==='返工'?'rework':'retry'} ${m[3]} times; deduct ${m[4]} pts`,`Node “${m[1]}”: ${m[2]==='返工'?'làm lại':'thử lại'} ${m[3]} lần; trừ ${m[4]} điểm`);
+  }
+  if ((m = value.match(/^(耗时|工具调用|Token) (\d+(?:\.\d+)?[skM]?)(?: 次)?（较基线 (\d+(?:\.\d+)?[skM]?)(?: 次)? ?(降|增) (\d+)%），(加|扣) (\d+) 分$/))) {
+    const en=m[1]==='耗时'?'Duration':m[1]==='工具调用'?'Tool calls':'Token';
+    const vi=m[1]==='耗时'?'Thời gian':m[1]==='工具调用'?'Số lần gọi công cụ':'Token';
+    return t(`${en}: ${m[2]} (baseline ${m[3]}, ${m[4]==='降'?'down':'up'} ${m[5]}%); ${m[6]==='加'?'add':'deduct'} ${m[7]} pts`,`${vi}: ${m[2]} (baseline ${m[3]}, ${m[4]==='降'?'giảm':'tăng'} ${m[5]}%); ${m[6]==='加'?'cộng':'trừ'} ${m[7]} điểm`);
+  }
+  if ((m = value.match(/^(重复工具调用|工具调用失败) (\d+) 次，扣 (\d+) 分$/))) {
+    return t(`${m[1]==='重复工具调用'?'Duplicate tool calls':'Failed tool calls'}: ${m[2]}; deduct ${m[3]} pts`,`${m[1]==='重复工具调用'?'Gọi công cụ lặp lại':'Gọi công cụ thất bại'} ${m[2]} lần; trừ ${m[3]} điểm`);
+  }
+  if ((m = value.match(/^(重复工具调用|工具失败)（(.+)），扣 (\d+) 分$/s))) {
+    return t(`${m[1]==='重复工具调用'?'Duplicate tool call':'Tool failure'} (${m[2]}); deduct ${m[3]} pts`,`${m[1]==='重复工具调用'?'Gọi công cụ lặp lại':'Công cụ thất bại'} (${m[2]}); trừ ${m[3]} điểm`);
+  }
+  if ((m = value.match(/^节点「(.+)」门禁结论为 (fail|rework)，扣 (\d+) 分$/s))) {
+    return t(`Node “${m[1]}”: gate result ${m[2]}; deduct ${m[3]} pts`,`Node “${m[1]}”: kết quả kiểm soát ${m[2]}; trừ ${m[3]} điểm`);
+  }
+  if ((m = value.match(/^相同错误重复 (\d+) 次（(.+)），扣 (\d+) 分$/s))) {
+    return t(`Same error repeated ${m[1]} times (${m[2]}); deduct ${m[3]} pts`,`Lỗi giống nhau lặp lại ${m[1]} lần (${m[2]}); trừ ${m[3]} điểm`);
+  }
+  if ((m = value.match(/^缺少声明产物 (.+)，扣 (\d+) 分$/s))) {
+    return t(`Missing declared artifacts: ${m[1]}; deduct ${m[2]} pts`,`Thiếu artifact đã khai báo: ${m[1]}; trừ ${m[2]} điểm`);
+  }
+  if (!d.reason) {
+    const labels = {
+      '运行失败':['Run failed','Lượt chạy thất bại'], '返工':['Rework','Làm lại'], '重试':['Retry','Thử lại'],
+      '提速':['Speedup','Tăng tốc'], '变慢':['Slowdown','Chậm hơn'], '少工具':['Fewer tool calls','Ít lượt gọi công cụ hơn'],
+      '多工具':['More tool calls','Nhiều lượt gọi công cụ hơn'], '重复调用':['Duplicate calls','Gọi lặp lại'], '工具报错':['Tool error','Lỗi công cụ'],
+      '省 Token':['Fewer tokens','Tiết kiệm token'], '耗 Token':['More tokens','Tốn token'], '门禁未过':['Gate not passed','Không đạt kiểm soát'],
+      '重复错误':['Repeated errors','Lỗi lặp lại'], '缺产物':['Missing artifacts','Thiếu artifact'],
+    };
+    if (Object.hasOwn(labels,value)) return lfT(value,...labels[value]);
+  }
+  return value;
+}
+
 function evoSOPScoreTraceHTML(deductions, cur) {
   const list = Array.isArray(deductions) ? deductions : [];
   const headMeta = cur?.baselineReady && cur?.baselineScore
@@ -1195,7 +1241,7 @@ function evoSOPScoreTraceHTML(deductions, cur) {
       ? `<div class="evo-sop-trace-chips">${list.map(d => {
           const sign = d.delta > 0 ? '+' : '';
           const tone = d.delta > 0 ? 'is-pos' : d.delta < 0 ? 'is-neg' : '';
-          return `<span class="evo-sop-trace-chip ${tone}" title="${escapeHTML(d.eventRef || '')}"><b>${escapeHTML(lfT(`${sign}${d.delta} 分`, `${sign}${d.delta} pts`, `${sign}${d.delta} điểm`))}</b><span>${escapeHTML(d.reason || d.label)}</span></span>`;
+          return `<span class="evo-sop-trace-chip ${tone}" title="${escapeHTML(d.eventRef || '')}"><b>${escapeHTML(lfT(`${sign}${d.delta} 分`, `${sign}${d.delta} pts`, `${sign}${d.delta} điểm`))}</b><span data-i18n-skip>${escapeHTML(evoSOPDeductionCopy(d))}</span></span>`;
         }).join('')}</div>`
       : ('<p class="evo-sop-trace-empty">' + escapeHTML(lfT("最近一次运行与冻结基线持平，无明显加减分事件。", "The most recent run matches the frozen baseline, with no significant score adjustments.", "Lượt chạy gần nhất bằng baseline đã đóng băng, không có sự kiện tăng hoặc giảm điểm đáng kể.")) + '</p>')}
   </section>`;

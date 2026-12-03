@@ -73,3 +73,34 @@ test('RSI budget, guard and score metrics localize dynamic product copy while pr
  el.innerHTML=app.evaluate('evoSOPMetricsGridHTML({runs:4,score:80,scoreSource:"process_v1",baselineReady:true,baselineScore:80,scorerVersion:"v1.0",totalTokens:40,totalTools:12,avgTools:3,avgDuration:10,cleanCount:3,cleanRate:.75},{}, "score")');
  assert.match(el.textContent,/v1\.0.*80/s);assert.match(el.textContent,/3\/4/);assert.doesNotMatch(el.textContent,/[\u3400-\u9fff]/);
 });
+
+test('RSI score deductions translate deterministic backend reasons, not embedded user diagnostics',async t=>{
+ const app=await loadApp({lang:'vi'});t.after(app.close);
+ const el=app.document.createElement('div');
+ const reasons=[
+  ['运行失败','运行终态为 failed，扣 21 分','failed'],
+  ['返工','节点「自定义节点 <test>」返工 2 次，扣 16 分','自定义节点 <test>'],
+  ['重试','节点「步骤」重试 1 次，扣 5 分','步骤'],
+  ['提速','耗时 2.1s（较基线 4.0s 降 48%），加 3 分','48%'],
+  ['变慢','耗时 4.0s（较基线 2.1s 增 90%），扣 3 分','90%'],
+  ['少工具','工具调用 2 次（较基线 4.0 次降 50%），加 3 分','50%'],
+  ['多工具','工具调用 4 次（较基线 2.0 次增 100%），扣 3 分','100%'],
+  ['重复调用','重复工具调用 2 次，扣 4 分','2 lần'],
+  ['重复调用','重复工具调用（工具 <raw>），扣 4 分','工具 <raw>'],
+  ['工具报错','工具调用失败 2 次，扣 6 分','2 lần'],
+  ['工具报错','工具失败（错误 <raw>），扣 6 分','错误 <raw>'],
+  ['省 Token','Token 2.0k（较基线 4.0k 降 50%），加 3 分','2.0k'],
+  ['耗 Token','Token 4.0k（较基线 2.0k 增 100%），扣 3 分','4.0k'],
+  ['门禁未过','节点「自定义门禁」门禁结论为 fail，扣 3 分','自定义门禁'],
+  ['重复错误','相同错误重复 2 次（原始错误），扣 3 分','原始错误'],
+  ['缺产物','缺少声明产物 path/产物.txt、other.md，扣 5 分','path/产物.txt、other.md'],
+ ];
+ for(const [label,reason,embedded] of reasons){
+  el.innerHTML=app.evaluate('evoSOPScoreTraceHTML('+JSON.stringify([{delta:-3,label,reason}])+', {})');
+  const shown=el.querySelector('.evo-sop-trace-chip span').textContent;
+  assert.ok(shown.includes(embedded),shown);assert.notEqual(shown,reason);assert.doesNotMatch(shown.replace(embedded,''),/[\u3400-\u9fff]/);
+  assert.equal(el.querySelector('.evo-sop-trace-chip span').getAttribute('data-i18n-skip'),'');
+ }
+ el.innerHTML=app.evaluate('evoSOPScoreTraceHTML([{delta:-3,label:"未知",reason:"未知诊断 <raw>"}], {})');
+ assert.equal(el.querySelector('.evo-sop-trace-chip span').textContent,'未知诊断 <raw>');
+});
