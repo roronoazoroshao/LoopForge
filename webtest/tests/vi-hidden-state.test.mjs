@@ -55,3 +55,21 @@ test('hidden Bot field and RSI trace accessibility labels are Vietnamese',async 
  el.innerHTML=app.evaluate('evoSOPScoreTraceHTML([], {})');
  assert.equal(el.querySelector('section').getAttribute('aria-label'),'Truy vết sự kiện tính điểm quy trình');
 });
+
+test('RSI budget, guard and score metrics localize dynamic product copy while preserving raw diagnostics',async t=>{
+ const app=await loadApp({lang:'vi'});t.after(app.close);
+ const el=app.document.createElement('div');
+ app.evaluate('evo.overview={budget:{exceeded:true,reason:"项目今日 RSI Token 预算已用尽（15 / 10）"},autoEnabled:true,sops:[{enabled:true,autoReleaseAllowed:false,assertionCount:0}]}');
+ el.innerHTML=app.evaluate('evoSOPBudgetBannerHTML()+evoSOPAutoGuardNoticeHTML()');
+ assert.match(el.textContent,/Đã dùng hết ngân sách token RSI của dự án hôm nay \(15 \/ 10\)/);
+ assert.match(el.textContent,/1 LOOP/);
+ assert.doesNotMatch(el.textContent,/[\u3400-\u9fff]/);
+ app.evaluate('evo.overview.budget.reason="未知诊断 <raw>"');
+ el.innerHTML=app.evaluate('evoSOPBudgetBannerHTML()');
+ assert.match(el.querySelector('p[data-i18n-skip]').textContent,/未知诊断 <raw>/);
+ el.innerHTML=app.evaluate('evoSOPScoreTraceHTML([{delta:-2,reason:"raw diagnostic",eventRef:"event-1"}],{baselineReady:true,baselineScore:80,scorerVersion:"v1.0"})');
+ assert.match(el.textContent,/v1\.0.*80 điểm/s);assert.match(el.textContent,/-2 điểm/);
+ assert.match(el.textContent,/raw diagnostic/);assert.doesNotMatch(el.textContent,/[\u3400-\u9fff]/);
+ el.innerHTML=app.evaluate('evoSOPMetricsGridHTML({runs:4,score:80,scoreSource:"process_v1",baselineReady:true,baselineScore:80,scorerVersion:"v1.0",totalTokens:40,totalTools:12,avgTools:3,avgDuration:10,cleanCount:3,cleanRate:.75},{}, "score")');
+ assert.match(el.textContent,/v1\.0.*80/s);assert.match(el.textContent,/3\/4/);assert.doesNotMatch(el.textContent,/[\u3400-\u9fff]/);
+});

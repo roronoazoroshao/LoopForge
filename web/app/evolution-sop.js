@@ -191,7 +191,7 @@ function evoSOPBudgetBannerHTML() {
   const b = evo.overview?.budget;
   if (!b?.exceeded) return '';
   return `<div class="evo-sop-callout is-warn" role="status">
-    <div><strong>${escapeHTML(lfT("已暂停后台自动进化", "Background automatic evolution paused", "Đã tạm dừng tiến hóa tự động trong nền"))}</strong><p>${escapeHTML(b.reason || '项目 RSI Token 预算已用尽')}，可调高预算或等待下个周期自动恢复。</p></div>
+    <div><strong>${escapeHTML(lfT("已暂停后台自动进化", "Background automatic evolution paused", "Đã tạm dừng tiến hóa tự động trong nền"))}</strong><p data-i18n-skip>${escapeHTML(evoSOPReasonCopy(b.reason) || lfT('项目 RSI Token 预算已用尽','Project RSI token budget exhausted','Đã dùng hết ngân sách token RSI của dự án'))}${escapeHTML(lfT('，可调高预算或等待下个周期自动恢复。','. Increase the budget or wait for the next cycle to resume automatically.','. Hãy tăng ngân sách hoặc chờ hệ thống tự tiếp tục vào chu kỳ tiếp theo.'))}</p></div>
     <div class="evo-sop-callout-actions"><button type="button" class="kb-btn small" data-evo-budget-open>${escapeHTML(lfT("调整预算", "Adjust budget", "Điều chỉnh ngân sách"))}</button></div>
   </div>`;
 }
@@ -201,7 +201,7 @@ function evoSOPAutoGuardNoticeHTML() {
   const missing = (evo.overview?.sops || []).filter(s => s.enabled && !s.autoReleaseAllowed && !(Number(s.assertionCount) > 0));
   if (!missing.length) return '';
   return `<div class="evo-sop-callout is-muted" role="status">
-    <div><strong>${missing.length} 条已开启进化的 LOOP 未配置结果验收</strong><p>${escapeHTML(lfT("按安全策略已降为仅人工确认发布；进入对应 LOOP 详情点「结果验收」用一句话配置即可解锁自动发布。", "Safety policy restricts publishing to manual confirmation; open the corresponding LOOP details and configure result acceptance in one sentence to enable automatic publishing.", "Theo chính sách an toàn, hiện chỉ cho phép phát hành khi xác nhận thủ công. Mở chi tiết LOOP tương ứng, chọn Nghiệm thu kết quả và cấu hình bằng một câu để bật phát hành tự động."))}</p></div>
+    <div><strong>${escapeHTML(lfT(`${missing.length} 条已开启进化的 LOOP 未配置结果验收`, `${missing.length} LOOP with evolution enabled lack result acceptance`, `${missing.length} LOOP đã bật tiến hóa nhưng chưa cấu hình nghiệm thu kết quả`))}</strong><p>${escapeHTML(lfT("按安全策略已降为仅人工确认发布；进入对应 LOOP 详情点「结果验收」用一句话配置即可解锁自动发布。", "Safety policy restricts publishing to manual confirmation; open the corresponding LOOP details and configure result acceptance in one sentence to enable automatic publishing.", "Theo chính sách an toàn, hiện chỉ cho phép phát hành khi xác nhận thủ công. Mở chi tiết LOOP tương ứng, chọn Nghiệm thu kết quả và cấu hình bằng một câu để bật phát hành tự động."))}</p></div>
   </div>`;
 }
 
@@ -1184,8 +1184,8 @@ function evoSOPCalloutHTML(d) {
 function evoSOPScoreTraceHTML(deductions, cur) {
   const list = Array.isArray(deductions) ? deductions : [];
   const headMeta = cur?.baselineReady && cur?.baselineScore
-    ? `规则 ${cur.scorerVersion || 'v1.0'} · 相对冻结基线 ${cur.baselineScore} 分`
-    : `规则 ${cur?.scorerVersion || 'v1.0'} · 基线积累中`;
+    ? lfT(`规则 ${cur.scorerVersion || 'v1.0'} · 相对冻结基线 ${cur.baselineScore} 分`, `Rules ${cur.scorerVersion || 'v1.0'} · Frozen baseline ${cur.baselineScore} pts`, `Quy tắc ${cur.scorerVersion || 'v1.0'} · Baseline cố định ${cur.baselineScore} điểm`)
+    : lfT(`规则 ${cur?.scorerVersion || 'v1.0'} · 基线积累中`, `Rules ${cur?.scorerVersion || 'v1.0'} · Building baseline`, `Quy tắc ${cur?.scorerVersion || 'v1.0'} · Đang tích lũy baseline`);
   return `<section class="evo-sop-trace-strip" aria-label="${escapeHTML(lfT("过程分事件溯源", "Process score event trace", "Truy vết sự kiện tính điểm quy trình"))}">
     <div class="evo-sop-trace-head">
       <b>${escapeHTML(lfT("过程分事件溯源", "Process score event trace", "Truy vết sự kiện tính điểm quy trình"))}</b>
@@ -1195,7 +1195,7 @@ function evoSOPScoreTraceHTML(deductions, cur) {
       ? `<div class="evo-sop-trace-chips">${list.map(d => {
           const sign = d.delta > 0 ? '+' : '';
           const tone = d.delta > 0 ? 'is-pos' : d.delta < 0 ? 'is-neg' : '';
-          return `<span class="evo-sop-trace-chip ${tone}" title="${escapeHTML(d.eventRef || '')}"><b>${sign}${d.delta} 分</b><span>${escapeHTML(d.reason || d.label)}</span></span>`;
+          return `<span class="evo-sop-trace-chip ${tone}" title="${escapeHTML(d.eventRef || '')}"><b>${escapeHTML(lfT(`${sign}${d.delta} 分`, `${sign}${d.delta} pts`, `${sign}${d.delta} điểm`))}</b><span>${escapeHTML(d.reason || d.label)}</span></span>`;
         }).join('')}</div>`
       : ('<p class="evo-sop-trace-empty">' + escapeHTML(lfT("最近一次运行与冻结基线持平，无明显加减分事件。", "The most recent run matches the frozen baseline, with no significant score adjustments.", "Lượt chạy gần nhất bằng baseline đã đóng băng, không có sự kiện tăng hoặc giảm điểm đáng kể.")) + '</p>')}
   </section>`;
@@ -1204,25 +1204,25 @@ function evoSOPScoreTraceHTML(deductions, cur) {
 function evoSOPMetricsGridHTML(cur, prev, primaryPref = '', deductions = [], traceOpen = false) {
   const runs = cur.runs || 0;
   const hasTrace = Array.isArray(deductions) && deductions.length > 0;
-  let scoreNote = '完成至少 1 次运行后自动计算';
+  let scoreNote = lfT('完成至少 1 次运行后自动计算','Calculated after at least 1 completed run','Tự tính sau khi hoàn thành ít nhất 1 lượt chạy');
   if (runs > 0) {
     if (cur.scoreSource === 'process_v1') {
-      const baseTxt = cur.baselineReady && cur.baselineScore ? `基线 ${cur.baselineScore}` : '基线积累中';
-      scoreNote = `纯规则 ${cur.scorerVersion || 'v1.0'} · ${baseTxt}`;
+      const baseTxt = cur.baselineReady && cur.baselineScore ? lfT(`基线 ${cur.baselineScore}`,`Baseline ${cur.baselineScore}`,`Baseline ${cur.baselineScore}`) : lfT('基线积累中','Building baseline','Đang tích lũy baseline');
+      scoreNote = lfT(`纯规则 ${cur.scorerVersion || 'v1.0'} · ${baseTxt}`,`Rules only ${cur.scorerVersion || 'v1.0'} · ${baseTxt}`,`Chỉ dùng quy tắc ${cur.scorerVersion || 'v1.0'} · ${baseTxt}`);
     } else if (cur.scoreSource === 'eval') {
-      scoreNote = `近 ${cur.scoredRuns || runs} 次运行评测均分`;
+      scoreNote = lfT(`近 ${cur.scoredRuns || runs} 次运行评测均分`,`Average evaluation score over last ${cur.scoredRuns || runs} runs`,`Điểm đánh giá trung bình của ${cur.scoredRuns || runs} lượt chạy gần nhất`);
     } else {
-      scoreNote = '结果稳定性 65 分 + Token/工具/耗时连续效率 35 分';
+      scoreNote = lfT('结果稳定性 65 分 + Token/工具/耗时连续效率 35 分','Result stability 65 pts + token/tool/time efficiency 35 pts','Độ ổn định kết quả 65 điểm + hiệu quả token/công cụ/thời gian 35 điểm');
     }
   }
   const traceBtn = runs > 0 && cur.scoreSource === 'process_v1' && hasTrace
-    ? ` <button type="button" class="evo-sop-link-btn" data-evo-sop-trace-toggle aria-expanded="${traceOpen}">${traceOpen ? '收起溯源' : '看扣分'}</button>`
+    ? ` <button type="button" class="evo-sop-link-btn" data-evo-sop-trace-toggle aria-expanded="${traceOpen}">${traceOpen ? lfT('收起溯源','Collapse trace','Thu gọn truy vết') : lfT('看扣分','View deductions','Xem điểm trừ')}</button>`
     : '';
   const cards = [
     {
       key: 'score',
       primary: true,
-      label: 'LOOP 评分',
+      label: lfT('LOOP 评分','LOOP score','Điểm LOOP'),
       value: cur.score != null ? `${cur.score}` : '—',
       unit: cur.score != null ? '/ 100' : '',
       delta: evoSOPDeltaHTML(evoSOPMetricValue(cur, 'score'), evoSOPMetricValue(prev, 'score'), true, d => lfT(`${d > 0 ? '+' : ''}${Math.round(d)} 分`, `${d > 0 ? '+' : ''}${Math.round(d)} pts`, `${d > 0 ? '+' : ''}${Math.round(d)} điểm`)),
@@ -1231,39 +1231,39 @@ function evoSOPMetricsGridHTML(cur, prev, primaryPref = '', deductions = [], tra
     },
     {
       key: 'tokens',
-      label: '平均 Token',
+      label: lfT('平均 Token','Average tokens','Token trung bình'),
       value: evoSOPFormatTokens(cur.avgTokens),
       delta: evoSOPDeltaHTML(evoSOPMetricValue(cur, 'tokens'), evoSOPMetricValue(prev, 'tokens'), false),
-      note: runs > 0 ? `近 ${runs} 次总计 ${evoSOPFormatTokens(cur.totalTokens)} ÷ ${runs}` : '暂无 Token 记录',
+      note: runs > 0 ? lfT(`近 ${runs} 次总计 ${evoSOPFormatTokens(cur.totalTokens)} ÷ ${runs}`,`Last ${runs} runs: ${evoSOPFormatTokens(cur.totalTokens)} ÷ ${runs}`,`${runs} lượt gần nhất: ${evoSOPFormatTokens(cur.totalTokens)} ÷ ${runs}`) : lfT('暂无 Token 记录','No token records','Chưa có dữ liệu token'),
     },
     {
       key: 'tools',
-      label: '平均工具调用',
+      label: lfT('平均工具调用','Average tool calls','Số lần gọi công cụ trung bình'),
       value: runs > 0 ? `${evoSOPNum(cur.avgTools, 1)}` : '—',
-      unit: runs > 0 ? '次' : '',
+      unit: runs > 0 ? lfT('次','calls','lần') : '',
       delta: evoSOPDeltaHTML(evoSOPMetricValue(cur, 'tools'), evoSOPMetricValue(prev, 'tools'), false),
-      note: runs > 0 ? `近 ${runs} 次累计 ${cur.totalTools || 0} 次 ÷ ${runs}` : '暂无工具调用记录',
+      note: runs > 0 ? lfT(`近 ${runs} 次累计 ${cur.totalTools || 0} 次 ÷ ${runs}`,`Last ${runs} runs: ${cur.totalTools || 0} calls ÷ ${runs}`,`${runs} lượt gần nhất: ${cur.totalTools || 0} lần ÷ ${runs}`) : lfT('暂无工具调用记录','No tool call records','Chưa có dữ liệu gọi công cụ'),
     },
     {
       key: 'duration',
-      label: '平均执行耗时',
+      label: lfT('平均执行耗时','Average execution duration','Thời gian thực thi trung bình'),
       value: evoSOPFormatSec(cur.avgDuration),
       delta: evoSOPDeltaHTML(evoSOPMetricValue(cur, 'duration'), evoSOPMetricValue(prev, 'duration'), false),
-      note: runs > 0 ? `近 ${runs} 次有效执行耗时均值` : '暂无耗时记录',
+      note: runs > 0 ? lfT(`近 ${runs} 次有效执行耗时均值`,`Average valid execution duration for last ${runs} runs`,`Thời gian thực thi hợp lệ trung bình của ${runs} lượt gần nhất`) : lfT('暂无耗时记录','No duration records','Chưa có dữ liệu thời gian'),
     },
     {
       key: 'clean',
-      label: '一次成功率',
+      label: lfT('一次成功率','First-pass success rate','Tỷ lệ thành công ngay lần đầu'),
       value: runs > 0 ? `${Math.round((cur.cleanRate || 0) * 100)}%` : '—',
       delta: evoSOPDeltaHTML(evoSOPMetricValue(cur, 'clean'), evoSOPMetricValue(prev, 'clean'), true, d => `${d > 0 ? '+' : ''}${Math.round(d * 100)}pp`),
-      note: runs > 0 ? `无返工一次成功 ${cur.cleanCount || 0}/${runs} 次` : '暂无终态运行记录',
+      note: runs > 0 ? lfT(`无返工一次成功 ${cur.cleanCount || 0}/${runs} 次`,`First-pass success without rework: ${cur.cleanCount || 0}/${runs} runs`,`Thành công ngay lần đầu, không làm lại: ${cur.cleanCount || 0}/${runs} lượt`) : lfT('暂无终态运行记录','No completed run records','Chưa có lượt chạy kết thúc'),
     },
   ];
   return `<div class="evo-sop-kpi-grid" aria-label="${escapeHTML(lfT("核心指标", "Key metrics", "Chỉ số chính"))}">${cards.map(c => {
     const isP1Target = !!primaryPref && c.key === primaryPref;
     return `
     <article class="evo-sop-kpi${c.primary ? ' is-primary' : ''}${isP1Target ? ' is-p1-target' : ''}">
-      <div class="evo-sop-kpi-top"><span class="evo-sop-kpi-label">${c.label}${isP1Target ? '<em class="evo-sop-kpi-p1">P1 主目标</em>' : ''}</span>${c.delta || ''}</div>
+      <div class="evo-sop-kpi-top"><span class="evo-sop-kpi-label">${c.label}${isP1Target ? `<em class="evo-sop-kpi-p1">${escapeHTML(lfT('P1 主目标','P1 primary goal','P1 mục tiêu chính'))}</em>` : ''}</span>${c.delta || ''}</div>
       <div class="evo-sop-kpi-val"><b>${escapeHTML(c.value)}</b>${c.unit ? `<small>${escapeHTML(c.unit)}</small>` : ''}</div>
       <p class="evo-sop-kpi-note">${escapeHTML(c.note)}${c.extraHTML || ''}</p>
     </article>`;
