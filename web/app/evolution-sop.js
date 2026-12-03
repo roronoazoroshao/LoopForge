@@ -1241,7 +1241,7 @@ function evoSOPScoreTraceHTML(deductions, cur) {
       ? `<div class="evo-sop-trace-chips">${list.map(d => {
           const sign = d.delta > 0 ? '+' : '';
           const tone = d.delta > 0 ? 'is-pos' : d.delta < 0 ? 'is-neg' : '';
-          return `<span class="evo-sop-trace-chip ${tone}" title="${escapeHTML(d.eventRef || '')}"><b>${escapeHTML(lfT(`${sign}${d.delta} 分`, `${sign}${d.delta} pts`, `${sign}${d.delta} điểm`))}</b><span data-i18n-skip>${escapeHTML(evoSOPDeductionCopy(d))}</span></span>`;
+          return `<span class="evo-sop-trace-chip ${tone}" data-i18n-skip title="${escapeHTML(d.eventRef || '')}"><b>${escapeHTML(lfT(`${sign}${d.delta} 分`, `${sign}${d.delta} pts`, `${sign}${d.delta} điểm`))}</b><span data-i18n-skip>${escapeHTML(evoSOPDeductionCopy(d))}</span></span>`;
         }).join('')}</div>`
       : ('<p class="evo-sop-trace-empty">' + escapeHTML(lfT("最近一次运行与冻结基线持平，无明显加减分事件。", "The most recent run matches the frozen baseline, with no significant score adjustments.", "Lượt chạy gần nhất bằng baseline đã đóng băng, không có sự kiện tăng hoặc giảm điểm đáng kể.")) + '</p>')}
   </section>`;

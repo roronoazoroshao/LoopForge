@@ -101,6 +101,8 @@ test('RSI score deductions translate deterministic backend reasons, not embedded
   assert.ok(shown.includes(embedded),shown);assert.notEqual(shown,reason);assert.doesNotMatch(shown.replace(embedded,''),/[\u3400-\u9fff]/);
   assert.equal(el.querySelector('.evo-sop-trace-chip span').getAttribute('data-i18n-skip'),'');
  }
- el.innerHTML=app.evaluate('evoSOPScoreTraceHTML([{delta:-3,label:"未知",reason:"未知诊断 <raw>"}], {})');
+ el.innerHTML=app.evaluate('evoSOPScoreTraceHTML([{delta:-3,label:"未知",reason:"未知诊断 <raw>",eventRef:"渠道"}], {})');
  assert.equal(el.querySelector('.evo-sop-trace-chip span').textContent,'未知诊断 <raw>');
+ assert.equal(el.querySelector('.evo-sop-trace-chip').title,'渠道');
+ assert.ok(el.querySelector('.evo-sop-trace-chip').hasAttribute('data-i18n-skip'));
 });
