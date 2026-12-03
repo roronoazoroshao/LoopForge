@@ -586,6 +586,16 @@ function showGrokLogin(){
     message:lfT('在 Runner 的系统账户下运行以下命令。使用独立登录目录，不读取已有 CLI 密钥。','Run these commands as the Runner OS user. A dedicated profile keeps your existing CLI login separate.','Chạy các lệnh sau bằng tài khoản hệ điều hành của Runner. Hồ sơ đăng nhập riêng không dùng phiên CLI hiện có.')+'\n\n'+grokAccountLoginCommand()
   });
 }
+// Translate platform-owned probe errors, never provider diagnostics.
+function runnerGrokErrorText(text){
+  switch(text){
+    case 'Unsupported Grok probe action':return lfT('不支持的 Grok 检查操作',text,'Thao tác kiểm tra Grok không được hỗ trợ');
+    case 'Update Runner to check Grok account':return lfT('请升级 Runner 以检查 Grok 账号',text,'Hãy cập nhật Runner để kiểm tra tài khoản Grok');
+    case 'Grok account/model check failed on the execution machine':return lfT('执行机器上的 Grok 账号或模型检查失败',text,'Không thể kiểm tra tài khoản/mô hình Grok trên máy thực thi');
+    case 'Invalid Grok probe response':return lfT('Grok 检查响应无效',text,'Phản hồi kiểm tra Grok không hợp lệ');
+    default:return text;
+  }
+}
 async function probeGrokAccount(runnerId,action){
   const key=runnerId+'|grok';
   if(runnerRuntimeTests.has(key))return;
@@ -612,7 +622,7 @@ async function probeGrokAccount(runnerId,action){
     }
     if(action==='test'&&!out.modelVerified){toast(lfT('模型未验证','Model not verified','Chưa xác minh LLM'),'err');return}
     toast(action==='test'?lfT('Grok OAuth 模型测试通过','Grok OAuth model test passed','Kiểm thử Grok OAuth thành công'):lfT('Grok 账号已登录','Grok account signed in','Đã đăng nhập tài khoản Grok'),'ok');
-  }catch(err){runnerGrokAuth.delete(key);toast(lfT('Grok 检查失败','Grok check failed','Kiểm tra Grok thất bại')+' — '+err.message,'err',5000)}
+  }catch(err){runnerGrokAuth.delete(key);toast(lfT('Grok 检查失败','Grok check failed','Kiểm tra Grok thất bại')+' — '+runnerGrokErrorText(err.message),'err',5000,{data:true})}
   finally{runnerRuntimeTests.delete(key);renderRunnersView()}
 }
 async function testRunnerRuntime(runnerId,provider){
