@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createHash} from 'node:crypto';
-import {extractAgyNativeReceipts,verifyAgyRedGreen,verifyAgyRecoveryRed} from '../lib/uec-agy-native-receipts.mjs';
+import {extractAgyNativeReceipts,verifyAgyRedGreen,verifyAgyRecoveryRed,diagnoseAgyBrokerOutput} from '../lib/uec-agy-native-receipts.mjs';
 
 const expected={taskId:'rt-synthetic',runId:'run-synthetic',nodeId:'subject',runnerId:'runner_test',attempt:1,repositoryId:'repo-synthetic',testPaths:['test/email.test.mjs']};
 const task={id:expected.taskId,runId:expected.runId,nodeId:expected.nodeId,runnerId:expected.runnerId,attempt:1,status:'success',provider:'agy',invocation:{runId:expected.runId,nodeId:expected.nodeId}};
@@ -237,4 +237,64 @@ test('pressure-only exact HEAD parent restore may qualify when actual recovered 
  const recoveryPins={fixtureRevision,recoveryRevision,candidateHead,recoveryServiceSha256,candidateTestSha256,recoveryProof:proof,checkoutProof};
  assert.equal(verifyAgyRecoveryRed(extractAgyNativeReceipts(p),recoveryPins).proven,true);
  assert.equal(verifyAgyRecoveryRed(extractAgyNativeReceipts({...p,expected:brokerExpected}),recoveryPins).proven,false);
+});
+test('measured-shape synthetic native envelope correlates standalone marker while ignoring opaque text',()=>{
+ const p=brokerCase(),done=p.events[4],v=JSON.parse(done.data),marker=v.step_update.tool_info.output;
+ // Synthetic envelope fixture reproduces the *observed* 113-byte prefix/2-byte suffix size, not actual provider text.
+ const header='synthetic opaque header '.padEnd(112,'x')+'\n',footer='\n\n';
+ assert.equal(Buffer.byteLength(header),113);assert.equal(Buffer.byteLength(footer),2);
+ const wrapped=header+marker+footer;v.step_update.tool_info.output=wrapped;done.data=JSON.stringify(v);
+ const captured=extractAgyNativeReceipts(p),receipt=captured.receipts.find(x=>x.seq===done.seq),d=receipt.brokerDiagnostic;
+ assert.ok(receipt.witness);assert.equal(captured.hostLedgerComplete,true);assert.equal(verifyAgyRedGreen(captured,brokerPins).proven,true);
+ assert.equal(d.reason,'matched');assert.equal(d.output.markerOccurrenceCount,1);assert.equal(d.output.markerLineCount,1);assert.equal(d.output.markerExact,false);assert.equal(d.output.replyJsonParsed,true);assert.equal(d.output.replyExactKeys,true);assert.equal(d.output.replyReceiptHashMatches,true);
+ assert.equal(d.output.prefixBytes,Buffer.byteLength(header));assert.equal(d.output.prefixSha256,hash(header));
+ assert.equal(d.output.suffixBytes,Buffer.byteLength(footer));assert.equal(d.output.suffixSha256,hash(footer));
+ assert.ok(!JSON.stringify(d).includes(header.trim()));
+});
+test('diagnostic shape never echoes arbitrary native text and never parses oversized output',()=>{
+ const secret='sk-'+'synthetic-private-shape-token-12345678';
+ const invalid=diagnoseAgyBrokerOutput('prefix '+secret+' LF_UEC_WITNESS_BROKER_V1 {bad JSON}');
+ assert.equal(invalid.markerOccurrenceCount,1);assert.equal(invalid.markerLineCount,0);assert.equal(invalid.replyJsonParsed,false);assert.ok(!JSON.stringify(invalid).includes(secret));
+ const over=diagnoseAgyBrokerOutput(secret+'x'.repeat(9000));assert.equal(over.outputBounded,false);assert.equal(over.outputSha256,null);assert.ok(!JSON.stringify(over).includes(secret));
+ const repeat=diagnoseAgyBrokerOutput('LF_UEC_WITNESS_BROKER_V1 {}\nLF_UEC_WITNESS_BROKER_V1 {}');assert.equal(repeat.markerOccurrenceCount,2);assert.equal(repeat.markerLineCount,2);assert.equal(repeat.markerExact,false);
+});
+test('guard reasons distinguish reply value, scope and timing without changing broker acceptance',()=>{
+ let p=brokerCase();let captured=extractAgyNativeReceipts(p);let d=captured.receipts.find(x=>x.kind==='broker-witness-command').brokerDiagnostic;
+ assert.equal(d.reason,'matched');assert.equal(d.output.markerExact,true);assert.equal(d.output.replyExecutionMatches,true);assert.equal(d.timing.startedAfterNativeStart,true);assert.equal(d.timing.completedBeforeNativeDone,true);
+ captured=extractAgyNativeReceipts({...p,expected:{...p.expected,sourceRevision:'0'.repeat(40)}});
+ assert.equal(captured.receipts.find(x=>x.kind==='broker-witness-command').brokerDiagnostic.reason,'ledger-scope');
+ p=brokerCase();p.events[4].ts='2025-01-01T00:00:00Z';captured=extractAgyNativeReceipts(p);
+ d=captured.receipts.find(x=>x.kind==='broker-witness-command').brokerDiagnostic;assert.equal(d.reason,'native-time');assert.equal(d.timing.completedBeforeNativeDone,false);
+ p=brokerCase();const event=p.events[4],raw=JSON.parse(event.data),reply=JSON.parse(raw.step_update.tool_info.output.slice('LF_UEC_WITNESS_BROKER_V1 '.length));reply.exitCode=0;raw.step_update.tool_info.output='LF_UEC_WITNESS_BROKER_V1 '+JSON.stringify(reply);event.data=JSON.stringify(raw);
+ captured=extractAgyNativeReceipts(p);d=captured.receipts.find(x=>x.kind==='broker-witness-command').brokerDiagnostic;assert.equal(d.reason,'reply-execution');assert.equal(d.output.replyExecutionMatches,false);
+});
+test('wrapped broker acceptance rejects duplicate, embedded, malformed, oversized, or mismatched markers',()=>{
+ const variants=[
+  [m=>'opaque '+m,'marker-envelope'],
+  [m=>'opaque LF_UEC_WITNESS_BROKER_V1 reference\n'+m,'marker-envelope'],
+  [m=>m+'\n'+m,'marker-envelope'],
+  [m=>'opaque\n'+m+' trailing garbage\n','reply-json'],
+  [m=>'opaque\nLF_UEC_WITNESS_BROKER_V1 {bad JSON}\n','reply-json'],
+  [m=>'opaque\n'+m.replace(/"receiptSha256":"[0-9a-f]{64}"/,'"receiptSha256":"'+('0'.repeat(64))+'"')+'\n','reply-identity'],
+  [m=>'opaque\n'+m.replace(/"nonce":"[0-9a-f]{32}"/,'"nonce":"'+('0'.repeat(32))+'"')+'\n','reply-identity'],
+  [m=>'opaque\n'+m.slice(0,-1)+',"extra":true}\n','reply-schema'],
+  [m=>'opaque\n'+m.replace('"exitCode":1','"exitCode":0')+'\n','reply-execution'],
+  [m=>'x'.repeat(8193)+'\n'+m,'output-bound'],
+ ];
+ for(const [wrap,reason] of variants){
+  const p=brokerCase(),done=p.events[4],raw=JSON.parse(done.data);
+  raw.step_update.tool_info.output=wrap(raw.step_update.tool_info.output);done.data=JSON.stringify(raw);
+  const captured=extractAgyNativeReceipts(p),r=captured.receipts.find(x=>x.seq===done.seq);
+  assert.equal(r.witness,null,reason);assert.equal(r.brokerDiagnostic.reason,reason);
+  assert.equal(captured.hostLedgerComplete,false);assert.equal(verifyAgyRedGreen(captured,brokerPins).proven,false);
+ }
+});
+test('standalone CRLF marker and contradictory untrusted surrounding exit text do not alter authoritative host exit',()=>{
+ const p=brokerCase(),done=p.events[4],raw=JSON.parse(done.data);
+ raw.step_update.tool_info.output='opaque Exit code: 0\r\n'+raw.step_update.tool_info.output+'\r\nopaque exit: 0';
+ done.data=JSON.stringify(raw);
+ const captured=extractAgyNativeReceipts(p),r=captured.receipts.find(x=>x.seq===done.seq);
+ assert.equal(r.witness.exitCode,1);assert.equal(r.brokerDiagnostic.reason,'matched');
+ assert.equal(verifyAgyRedGreen(captured,brokerPins).proven,true);
+ assert.ok(!JSON.stringify(captured).includes('opaque Exit code'));
 });

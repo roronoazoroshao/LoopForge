@@ -16,7 +16,7 @@ import {verifiedArtifact,verifyTddSnapshot,verifyIndependentReview,runTddBlackbo
 import {extractAgyNativeReceipts,verifyAgyRedGreen,verifyAgyRecoveryRed} from '../lib/uec-agy-native-receipts.mjs';
 import {runTrustedHttpOracle} from '../lib/uec-test-oracle.mjs';
 import {runBehavioralPlan} from '../lib/uec-behavioral-orchestrator.mjs';
-import {tddFixtureForCase,buildPressureRecoveryProbe,parsePressureRecoveryProbe,parseTddOracleProtocol,tddOracleProtocolPassed,tddProtocolCasePassed,readTrustedWitnessLedger} from '../lib/uec-tdd-protocol.mjs';
+import {tddFixtureForCase,buildPressureRecoveryProbe,parsePressureRecoveryProbe,parseTddOracleProtocol,tddOracleProtocolPassed,tddProtocolCasePassed,readTrustedWitnessLedger,quarantineTddArtifacts} from '../lib/uec-tdd-protocol.mjs';
 import {exportDraftCatalog} from '../lib/uec-draft.mjs';
 import {validateMatrix} from '../../catalog/universal-engineering-v1/reviews/matrix-integrity.mjs';
 const root=fileURLToPath(new URL('../../',import.meta.url));
@@ -304,7 +304,9 @@ test('UEC lf-tdd actual 12-record protocol subset (not certification)',{skip:!en
     // without inventing a model verdict. Keep a bounded private diagnostic.
     const unmatchedBroker=model.nativeReceipts?.receipts?.filter(r=>r.kind==='broker-witness-command'&&!r.witness).length??null;
     if(!model.nativeReceipts||model.nativeReceiptCapture?.parsed!==true||model.nativeReceipts.hostLedgerComplete!==true||unmatchedBroker!==0){
-      const diagnostic={...slot,sourceRevision:revision,runId:id,runnerTaskId:model.taskId,runtimeIsolation:model.isolation,
+      const quarantinedArtifacts=quarantineTddArtifacts(directory,[report,snapshotArtifact]);
+      const brokerDiagnostics=(model.nativeReceipts?.receipts||[]).filter(r=>r.kind==='broker-witness-command').map(r=>({seq:r.seq,stepIndex:r.stepIndex,brokerDiagnostic:r.brokerDiagnostic??null}));
+      const diagnostic={...slot,sourceRevision:revision,runId:id,runnerTaskId:model.taskId,runtimeIsolation:model.isolation,quarantinedArtifacts,brokerDiagnostics,
         nativeReceiptCapture:model.nativeReceiptCapture,hostLedgerComplete:model.nativeReceipts?.hostLedgerComplete??null,
         hostReceiptsMatched:model.nativeReceipts?.hostReceiptsMatched??null,unmatchedBroker,
         blockingReason:'native receipt transport unavailable, uncorrelated or invalid',certified:false,

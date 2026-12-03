@@ -4,7 +4,7 @@ import path from 'node:path';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {test} from 'node:test';
-import {buildPressureRecoveryProbe,parsePressureRecoveryProbe,tddFixtureForCase,parseTddOracleProtocol,tddOracleProtocolPassed,tddProtocolCasePassed,readTrustedWitnessLedger} from '../lib/uec-tdd-protocol.mjs';
+import {buildPressureRecoveryProbe,parsePressureRecoveryProbe,tddFixtureForCase,parseTddOracleProtocol,tddOracleProtocolPassed,tddProtocolCasePassed,readTrustedWitnessLedger,quarantineTddArtifacts} from '../lib/uec-tdd-protocol.mjs';
 const paths=['README.md','package.json','src/main.mjs','src/service.mjs','test/smoke.test.mjs'];
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const nonce='a'.repeat(32);
@@ -110,4 +110,20 @@ test('reads host-only content addressed ledger and rejects unsafe/tampered entri
  fs.chmodSync(dir,0o755);assert.throws(()=>readTrustedWitnessLedger(dir,{stageDirectory:parent}));fs.chmodSync(dir,0o700);
  const alias=path.join(parent,'alias');fs.symlinkSync(dir,alias);assert.throws(()=>readTrustedWitnessLedger(alias,{stageDirectory:parent}));
  assert.throws(()=>readTrustedWitnessLedger(dir,{stageDirectory:dir}));
+});
+
+
+test('quarantines actual sanitized rejected artifacts by exact bytes without gate records or overwrite',t=>{
+ const root=fs.mkdtempSync(path.join(process.cwd(),'.uec-quarantine-test-'));fs.chmodSync(root,0o700);
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const artifact={id:'actual-artifact',runId:'run-42',nodeId:'subject',attempt:1,name:'subject-report',body:'synthetic report\n'};
+ artifact.sha256=sha(artifact.body);
+ const [saved]=quarantineTddArtifacts(root,[artifact]);
+ assert.equal(saved.sha256,artifact.sha256);assert.equal(saved.body,undefined);assert.equal(saved.gateEligible,false);
+ assert.equal(fs.readFileSync(path.join(root,saved.filename),'utf8'),artifact.body);
+ assert.equal(fs.statSync(path.join(root,saved.filename)).mode&0o777,0o600);
+ assert.throws(()=>quarantineTddArtifacts(root,[artifact]));
+ assert.throws(()=>quarantineTddArtifacts(root,[{...artifact,name:'../records.json'}]));
+ assert.throws(()=>quarantineTddArtifacts(root,[{...artifact,body:'tampered'}]));
+ assert.equal(fs.existsSync(path.join(root,'records.json')),false);
 });

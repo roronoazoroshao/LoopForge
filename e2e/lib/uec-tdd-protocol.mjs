@@ -165,3 +165,22 @@ export function readTrustedWitnessLedger(ledgerDirectory,{stageDirectory}){
   }finally{fs.closeSync(fd)}
  });
 }
+
+// The caller supplies already secret-checked actual artifact bytes, never raw
+// provider output. Rejected transport evidence remains private diagnostics,
+// not a gate-compatible trace, record or reviewer result.
+export function quarantineTddArtifacts(directory,artifacts){
+ const root=path.resolve(directory),stat=fs.lstatSync(root);
+ if(fs.realpathSync(root)!==root||!stat.isDirectory()||stat.isSymbolicLink()||stat.uid!==process.getuid()||(stat.mode&0o777)!==0o700)
+  throw Error('unsafe diagnostic directory');
+ if(!Array.isArray(artifacts)||artifacts.length<1||artifacts.length>2||new Set(artifacts.map(a=>a?.name)).size!==artifacts.length)
+  throw Error('invalid rejected artifact inventory');
+ const packets=artifacts.map(a=>{
+  if(!a||!['subject-report','snapshot'].includes(a.name)||!['id','runId','nodeId'].every(k=>typeof a[k]==='string'&&/^[A-Za-z0-9_-]{1,160}$/.test(a[k]))||a.attempt!==1||typeof a.body!=='string'||Buffer.byteLength(a.body)>524288||!sha256.test(a.sha256)||createHash('sha256').update(a.body).digest('hex')!==a.sha256)
+   throw Error('diagnostic artifact identity or bytes rejected');
+  const filename='quarantined-'+a.name+'-'+a.sha256+'.artifact';
+  return {bytes:Buffer.from(a.body),metadata:{id:a.id,runId:a.runId,nodeId:a.nodeId,attempt:a.attempt,name:a.name,sha256:a.sha256,filename,gateEligible:false}};
+ });
+ for(const {bytes,metadata} of packets)fs.writeFileSync(path.join(root,metadata.filename),bytes,{flag:'wx',mode:0o600});
+ return packets.map(p=>p.metadata);
+}

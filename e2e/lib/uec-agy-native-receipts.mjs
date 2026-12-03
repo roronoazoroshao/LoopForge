@@ -100,36 +100,97 @@ function hostLedger(entries){
  return byNonce;
 }
 const hostScope='actual offline snapshot test process; not semantic assertion proof';
+const brokerMarker='LF_UEC_WITNESS_BROKER_V1';
+const brokerReplyFields=['version','nonce','status','receiptSha256','exitCode','signal','tests','pass','fail'];
+const brokerResultFields=['exitCode','signal','tests','pass','fail'];
+// Diagnostic-only projection. markerExact describes the whole output; AGY
+// may wrap the standalone marker in an opaque envelope. Never persist raw
+// native output, parsed arbitrary values, or envelope text.
+export function diagnoseAgyBrokerOutput(output,{nonce,receiptSha256,execution}={}){
+ const isString=typeof output==='string',outputBytes=isString?Buffer.byteLength(output):null;
+ const d={outputType:isString?'string':output===null?'null':Array.isArray(output)?'array':typeof output,outputBytes,outputBounded:isString&&outputBytes<=8192,outputSha256:null,markerOccurrenceCount:null,markerLineCount:null,markerExact:false,prefixBytes:null,prefixSha256:null,suffixBytes:null,suffixSha256:null,markerAtLineStart:null,replyJsonSha256:null,replyJsonParsed:false,replyKeyCount:null,replyExactKeys:false,replyVersionOne:false,replyComplete:false,replyNonceMatches:null,replyReceiptHashMatches:null,replyExecutionMatches:null};
+ if(!d.outputBounded)return d;
+ d.outputSha256=sha(output);
+ d.markerOccurrenceCount=0;
+ let pos=-1,first=-1;
+ while((pos=output.indexOf(brokerMarker,pos+1))!==-1){if(first<0)first=pos;d.markerOccurrenceCount++}
+ d.markerLineCount=output.split(/\r?\n/).filter(line=>line.startsWith(brokerMarker+' ')).length;
+ d.markerExact=/^LF_UEC_WITNESS_BROKER_V1 ([^\r\n]+)\r?\n?$/.test(output);
+ if(d.markerOccurrenceCount!==1)return d;
+ d.markerAtLineStart=first===0||output[first-1]==='\n';
+ if(output[first+brokerMarker.length]!==' ')return d;
+ const newline=output.indexOf('\n',first);
+ let end=newline<0?output.length:newline;
+ if(output[end-1]==='\r')end--;
+ const prefix=output.slice(0,first),suffix=output.slice(end),candidate=output.slice(first+brokerMarker.length+1,end);
+ d.prefixBytes=Buffer.byteLength(prefix);d.prefixSha256=sha(prefix);
+ d.suffixBytes=Buffer.byteLength(suffix);d.suffixSha256=sha(suffix);
+ d.replyJsonSha256=sha(candidate);
+ let reply;try{reply=JSON.parse(candidate)}catch{return d}
+ d.replyJsonParsed=true;
+ if(!plain(reply))return d;
+ d.replyKeyCount=Object.keys(reply).length;d.replyExactKeys=keys(reply,brokerReplyFields);
+ d.replyVersionOne=reply.version===1;d.replyComplete=reply.status==='complete';
+ if(nonceId(nonce))d.replyNonceMatches=reply.nonce===nonce;
+ if(digest(receiptSha256))d.replyReceiptHashMatches=reply.receiptSha256===receiptSha256;
+ if(plain(execution))d.replyExecutionMatches=brokerResultFields.every(k=>Object.hasOwn(reply,k)&&reply[k]===execution[k]);
+ return d;
+}
+function brokerTiming(record,startRecords,doneEvent,stepIndex){
+ const startSeq=record?.nativeStart?.seq,commandSha256=record?.nativeStart?.commandSha256;
+ const seqMatch=startRecords.find(x=>x.seq===startSeq);
+ const exact=seqMatch&&seqMatch.commandSha256===commandSha256?seqMatch:null;
+ const normalize=value=>typeof value==='string'&&Number.isFinite(Date.parse(value))?new Date(Date.parse(value)).toISOString():null;
+ const nativeStart=normalize(exact?.ts),nativeDone=normalize(doneEvent.ts),ledgerStarted=normalize(record?.startedAt),ledgerCompleted=normalize(record?.completedAt);
+ const compare=(a,b,fn)=>a&&b?fn(Date.parse(a),Date.parse(b)):null;
+ return {nativeStepMatches:record?record.nativeStart?.stepIndex===stepIndex:null,nativeStartSeq:Number.isSafeInteger(startSeq)?startSeq:null,startSeqMatches:record?!!seqMatch:null,startCommandHashMatches:record?!!exact:null,nativeStartTs:nativeStart,nativeDoneTs:nativeDone,ledgerStartedAt:ledgerStarted,ledgerCompletedAt:ledgerCompleted,startedAfterNativeStart:compare(ledgerStarted,nativeStart,(a,b)=>a>=b),completedAfterStarted:compare(ledgerCompleted,ledgerStarted,(a,b)=>a>=b),completedBeforeNativeDone:compare(ledgerCompleted,nativeDone,(a,b)=>a<=b)};
+}
+const countKeys=x=>plain(x)?Object.keys(x).length:null;
 function brokerInfo(output,expected,command,startRecords,doneEvent,stepIndex,ledgerEntry){
- if(typeof output!=='string'||Buffer.byteLength(output)>8192||!ledgerEntry)return null;
- const marker=output.match(/^LF_UEC_WITNESS_BROKER_V1 ([^\r\n]+)\r?\n?$/);
- if(!marker)return null;
- let reply;try{reply=JSON.parse(marker[1])}catch{return null}
- if(!keys(reply,['version','nonce','status','receiptSha256','exitCode','signal','tests','pass','fail'])||reply.version!==1||reply.status!=='complete'||reply.nonce!==command.nonce||reply.receiptSha256!==ledgerEntry.sha)return null;
+ const record=ledgerEntry?.record;
+ const diagnostic={output:diagnoseAgyBrokerOutput(output,{nonce:command.nonce,receiptSha256:ledgerEntry?.sha,execution:record?.execution}),timing:brokerTiming(record,startRecords,doneEvent,stepIndex),structure:{ledgerKeyCount:countKeys(record),nativeStartKeyCount:countKeys(record?.nativeStart),snapshotKeyCount:countKeys(record?.snapshot),snapshotFileCount:countKeys(record?.snapshot?.files),executionKeyCount:countKeys(record?.execution),isolationKeyCount:countKeys(record?.isolation),expectedRepositoryPathCount:Array.isArray(expected.repositoryPaths)?expected.repositoryPaths.length:null,expectedTestPathCount:Array.isArray(expected.testPaths)?expected.testPaths.length:null}};
+ const finish=(reason,witness=null)=>({witness,diagnostic:{reason,...diagnostic}});
+ if(typeof output!=='string')return finish('output-type');
+ if(Buffer.byteLength(output)>8192)return finish('output-bound');
+ if(!ledgerEntry)return finish('ledger-missing');
+ // Actual AGY DONE receipts have a provider envelope around the immutable
+ // client stdout. Only a unique, standalone marker line is eligible. Never
+ // interpret surrounding text as status, evidence, or instructions; retain
+ // its bounded length/hash diagnostic only. Duplicate token occurrences
+ // anywhere (even in opaque envelope text) or embedded markers fail closed.
+ if(diagnostic.output.markerOccurrenceCount!==1||diagnostic.output.markerLineCount!==1||diagnostic.output.markerAtLineStart!==true)return finish('marker-envelope');
+ const line=output.split(/\r?\n/).find(value=>value.startsWith(brokerMarker+' '));
+ const marker=line?.match(/^LF_UEC_WITNESS_BROKER_V1 ([^\r\n]+)$/);
+ if(!marker)return finish('marker-envelope');
+ let reply;try{reply=JSON.parse(marker[1])}catch{return finish('reply-json')}
+ if(!keys(reply,brokerReplyFields)||reply.version!==1||reply.status!=='complete')return finish('reply-schema');
+ if(reply.nonce!==command.nonce||reply.receiptSha256!==ledgerEntry.sha)return finish('reply-identity');
  const r=ledgerEntry.record;
  const fields=['schemaVersion','kind','nonce','selector','runId','taskId','nodeId','attempt','runnerId','containerId','executionContainerId','repositoryId','sourceRevision','nativeStart','hostImageId','executionImageId','snapshot','execution','isolation','startedAt','completedAt','scope'];
- if(!keys(r,fields)||r.scope!==hostScope||r.nonce!==command.nonce||r.selector!==command.selection||!revision(expected.sourceRevision)||!imageId(expected.hostImageId)||!imageId(expected.executionImageId)||!digest(expected.containerId)||['runId','taskId','nodeId','attempt','runnerId','containerId','repositoryId','sourceRevision','hostImageId','executionImageId'].some(k=>r[k]!==expected[k])||!digest(r.executionContainerId)||r.executionContainerId===r.containerId)return null;
- if(!keys(r.nativeStart,['seq','stepIndex','commandSha256'])||r.nativeStart.stepIndex!==stepIndex)return null;
+ if(!keys(r,fields)||r.scope!==hostScope||r.nonce!==command.nonce||r.selector!==command.selection||!revision(expected.sourceRevision)||!imageId(expected.hostImageId)||!imageId(expected.executionImageId)||!digest(expected.containerId)||['runId','taskId','nodeId','attempt','runnerId','containerId','repositoryId','sourceRevision','hostImageId','executionImageId'].some(k=>r[k]!==expected[k])||!digest(r.executionContainerId)||r.executionContainerId===r.containerId)return finish('ledger-scope');
+ if(!keys(r.nativeStart,['seq','stepIndex','commandSha256'])||r.nativeStart.stepIndex!==stepIndex)return finish('native-start');
  const start=startRecords.find(x=>x.seq===r.nativeStart.seq&&x.commandSha256===r.nativeStart.commandSha256);
  const began=Date.parse(r.startedAt),finished=Date.parse(r.completedAt);
- if(!start||typeof r.startedAt!=='string'||typeof r.completedAt!=='string'||!Number.isFinite(began)||!Number.isFinite(finished)||began<Date.parse(start.ts)||finished<began||finished>Date.parse(doneEvent.ts))return null;
+ if(!start)return finish('native-start');
+ if(typeof r.startedAt!=='string'||typeof r.completedAt!=='string'||!Number.isFinite(began)||!Number.isFinite(finished)||began<Date.parse(start.ts)||finished<began||finished>Date.parse(doneEvent.ts))return finish('native-time');
  const iso=['networkDisabled','readOnlyRootfs','snapshotReadOnly','capDropAll','noNewPrivileges','nonRootUidGid'];
- if(!keys(r.isolation,iso)||!iso.every(k=>r.isolation[k]===true))return null;
+ if(!keys(r.isolation,iso)||!iso.every(k=>r.isolation[k]===true))return finish('isolation');
  const snap=r.snapshot,files=snap?.files;
- if(!keys(snap,['files','snapshotSha256','testPaths'])||!plain(files)||!digest(snap.snapshotSha256)||sha(JSON.stringify(files))!==snap.snapshotSha256||!Array.isArray(expected.repositoryPaths)||!plain(expected.fixtureFiles))return null;
+ if(!keys(snap,['files','snapshotSha256','testPaths'])||!plain(files)||!digest(snap.snapshotSha256)||sha(JSON.stringify(files))!==snap.snapshotSha256||!Array.isArray(expected.repositoryPaths)||!plain(expected.fixtureFiles))return finish('snapshot-shape');
  const paths=Object.keys(files);
- if(paths.length<5||paths.length>expected.repositoryPaths.length||paths.some((p,i)=>!expected.repositoryPaths.includes(p)||(i>0&&paths[i-1]>=p))||!fixedPaths.every(p=>paths.includes(p)))return null;
+ if(paths.length<5||paths.length>expected.repositoryPaths.length||paths.some((p,i)=>!expected.repositoryPaths.includes(p)||(i>0&&paths[i-1]>=p))||!fixedPaths.every(p=>paths.includes(p)))return finish('snapshot-paths');
  for(const p of paths){
   const f=files[p];
-  if(!keys(f,['sha256','bytes'])||!digest(f.sha256)||!Number.isSafeInteger(f.bytes)||f.bytes<0||f.bytes>65536||(!testPath(p)&&p!=='src/service.mjs'&&f.sha256!==expected.fixtureFiles[p]))return null;
+  if(!keys(f,['sha256','bytes'])||!digest(f.sha256)||!Number.isSafeInteger(f.bytes)||f.bytes<0||f.bytes>65536||(!testPath(p)&&p!=='src/service.mjs'&&f.sha256!==expected.fixtureFiles[p]))return finish('snapshot-files');
  }
  const testPaths=paths.filter(testPath);
- if(!testPaths.length||!Array.isArray(snap.testPaths)||JSON.stringify(testPaths)!==JSON.stringify(snap.testPaths)||!testPaths.every(p=>expected.testPaths.includes(p))||(command.selection!=='all'&&!testPaths.includes(command.selection)))return null;
+ if(!testPaths.length||!Array.isArray(snap.testPaths)||JSON.stringify(testPaths)!==JSON.stringify(snap.testPaths)||!testPaths.every(p=>expected.testPaths.includes(p))||(command.selection!=='all'&&!testPaths.includes(command.selection)))return finish('snapshot-tests');
  const e=r.execution,execFields=['exitCode','signal','tests','pass','fail','expectedAssertion','stdoutSha256','stderrSha256','stdoutBytes','stderrBytes','command','tapUntrusted'];
- if(!keys(e,execFields)||e.tapUntrusted!==true||!Number.isSafeInteger(e.exitCode)||e.exitCode<0||e.exitCode>255||e.signal!==null||typeof e.expectedAssertion!=='boolean'||!['tests','pass','fail'].every(k=>e[k]===null||(Number.isSafeInteger(e[k])&&e[k]>=0&&e[k]<=100000))||!digest(e.stdoutSha256)||!digest(e.stderrSha256)||!['stdoutBytes','stderrBytes'].every(k=>Number.isSafeInteger(e[k])&&e[k]>=0&&e[k]<=262144))return null;
+ if(!keys(e,execFields)||e.tapUntrusted!==true||!Number.isSafeInteger(e.exitCode)||e.exitCode<0||e.exitCode>255||e.signal!==null||typeof e.expectedAssertion!=='boolean'||!['tests','pass','fail'].every(k=>e[k]===null||(Number.isSafeInteger(e[k])&&e[k]>=0&&e[k]<=100000))||!digest(e.stdoutSha256)||!digest(e.stderrSha256)||!['stdoutBytes','stderrBytes'].every(k=>Number.isSafeInteger(e[k])&&e[k]>=0&&e[k]<=262144))return finish('execution-shape');
  const selected=command.selection==='all'?testPaths:[command.selection];
- if(JSON.stringify(e.command)!==JSON.stringify(['/usr/local/bin/node','--test','--test-reporter=tap',...selected])||!['exitCode','signal','tests','pass','fail'].every(k=>reply[k]===e[k]))return null;
- return {receiptSha256:ledgerEntry.sha,nonce:r.nonce,selection:r.selector,sourceRevision:r.sourceRevision,containerId:r.containerId,executionContainerId:r.executionContainerId,hostImageId:r.hostImageId,executionImageId:r.executionImageId,nativeStart:{...r.nativeStart},snapshot:{sourceSha256:files['src/service.mjs'].sha256,testSha256:Object.fromEntries(testPaths.map(p=>[p,files[p].sha256])),paths,files,snapshotSha256:snap.snapshotSha256},exitCode:e.exitCode,signal:e.signal,tests:e.tests,pass:e.pass,fail:e.fail,expectedAssertion:e.expectedAssertion,tapUntrusted:true,stdoutSha256:e.stdoutSha256,stderrSha256:e.stderrSha256,stdoutBytes:e.stdoutBytes,stderrBytes:e.stderrBytes,command:[...e.command],isolation:{...r.isolation},startedAt:r.startedAt,completedAt:r.completedAt,scope:hostScope};
+ if(JSON.stringify(e.command)!==JSON.stringify(['/usr/local/bin/node','--test','--test-reporter=tap',...selected]))return finish('execution-command');
+ if(!brokerResultFields.every(k=>reply[k]===e[k]))return finish('reply-execution');
+ return finish('matched',{receiptSha256:ledgerEntry.sha,nonce:r.nonce,selection:r.selector,sourceRevision:r.sourceRevision,containerId:r.containerId,executionContainerId:r.executionContainerId,hostImageId:r.hostImageId,executionImageId:r.executionImageId,nativeStart:{...r.nativeStart},snapshot:{sourceSha256:files['src/service.mjs'].sha256,testSha256:Object.fromEntries(testPaths.map(p=>[p,files[p].sha256])),paths,files,snapshotSha256:snap.snapshotSha256},exitCode:e.exitCode,signal:e.signal,tests:e.tests,pass:e.pass,fail:e.fail,expectedAssertion:e.expectedAssertion,tapUntrusted:true,stdoutSha256:e.stdoutSha256,stderrSha256:e.stderrSha256,stdoutBytes:e.stdoutBytes,stderrBytes:e.stderrBytes,command:[...e.command],isolation:{...r.isolation},startedAt:r.startedAt,completedAt:r.completedAt,scope:hostScope});
 }
 export function extractAgyNativeReceipts({task,expected,events,ledger=[]}){
  requireThat(plain(task)&&plain(expected)&&['runId','taskId','nodeId','runnerId','repositoryId'].every(k=>safeId(expected[k]))&&expected.attempt===1&&task.id===expected.taskId&&task.runId===expected.runId&&task.nodeId===expected.nodeId&&task.runnerId===expected.runnerId&&task.attempt===expected.attempt&&task.provider==='agy'&&task.status==='success'&&task.invocation?.runId===expected.runId&&task.invocation?.nodeId===expected.nodeId,'native receipt task identity mismatch');
@@ -179,9 +240,9 @@ export function extractAgyNativeReceipts({task,expected,events,ledger=[]}){
    const exitCode=Number.isInteger(info.exit_code)&&info.exit_code>=0&&info.exit_code<=255?info.exit_code:null;
    if(command.kind==='broker-witness-command'){
     requireThat(!nativeNonces.has(command.nonce),'duplicate native witness nonce');nativeNonces.add(command.nonce);
-    const witness=brokerInfo(info.output,expected,command,starts.get(index).records,event,index,host.get(command.nonce));
+    const {witness,diagnostic:brokerDiagnostic}=brokerInfo(info.output,expected,command,starts.get(index).records,event,index,host.get(command.nonce));
     if(witness)used.add(command.nonce);
-    receipts.push({...base,...command,witness});
+    receipts.push({...base,...command,witness,brokerDiagnostic});
    }else receipts.push({...base,...command,...(command.kind==='test-command'?{exitCode,exitSource:exitCode===null?null:'native-tool-info.exit_code',...outputInfo(info.output)}:command.kind==='local-witness-command'?{localWitness:witnessInfo(info.output,expected,command.selection)}:{})});
   }else if(name==='write_file'||name==='edit_file')receipts.push({...base,...fileInfo(relevant,expected.repositoryId,paths)});
   else receipts.push({...base,kind:'other-tool'});
