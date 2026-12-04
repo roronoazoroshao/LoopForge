@@ -2,7 +2,7 @@ package httpapi
 
 import (
 	"agentflow/internal/domain"
-
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"bytes"
 
@@ -134,15 +134,44 @@ func assistantResponseLanguageInstruction(language string) string {
 	}
 }
 
+// A responseLanguage on the conversation takes precedence over browser
+// localization, retaining the fork's explicit VI/EN/ZH assistant policy.
+func assistantEffectiveLanguage(req assistantRequest) locale.Language {
+	switch req.ResponseLanguage {
+	case "vi":
+		return locale.Vietnamese
+	case "en":
+		return locale.English
+	case "zh":
+		return locale.Chinese
+	}
+	switch req.language {
+	case locale.English, locale.Chinese:
+		return req.language
+	default:
+		return locale.Vietnamese
+	}
+}
+
 func assistantWorkspaceSystemPromptForRequest(req assistantRequest) string {
-	return assistantWorkspaceSystemPrompt + assistantResponseLanguageInstruction(req.ResponseLanguage)
+	if assistantEffectiveLanguage(req) == locale.English {
+		return assistantEnglishWorkspace
+	}
+	return assistantWorkspaceSystemPrompt + assistantResponseLanguageInstruction(string(assistantEffectiveLanguage(req)))
 }
 
 func assistantSystemPromptForRequest(req assistantRequest, mode string) string {
+	lang := assistantEffectiveLanguage(req)
 	if req.sopDesigner() {
-		return assistantSOPDesignerSystemPrompt + assistantResponseLanguageInstruction(req.ResponseLanguage)
+		if lang == locale.English {
+			return assistantEnglishDesignerSystem
+		}
+		return assistantSOPDesignerSystemPrompt + assistantResponseLanguageInstruction(string(lang))
 	}
-	return withSpaceDeliverable(req, assistantSystemPromptForMode(mode)) + assistantResponseLanguageInstruction(req.ResponseLanguage)
+	if lang == locale.English {
+		return withSpaceDeliverable(req, assistantEnglishSystemPrompt(mode))
+	}
+	return withSpaceDeliverable(req, assistantSystemPromptForMode(mode)) + assistantResponseLanguageInstruction(string(lang))
 }
 
 // Only approval receipts may update a shared transcript. Existing messages and

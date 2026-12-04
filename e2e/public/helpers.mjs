@@ -68,7 +68,7 @@ export async function openExecutorSetup(page){
     await expect(page.getByRole('listbox',{name:addExecutorLabel})).toBeVisible();
   }else{
     await expect(notice).toContainText('CodeBuddy API Key');
-    await notice.getByRole('button',{name:'去配置',exact:true}).click();
+    await notice.getByRole('button',{name:english?'Configure':'去配置',exact:true}).click();
     await expect(page.locator('#credentialWizard .credential-pane:not(.is-leaving) input[name="secret"]')).toBeFocused();
   }
   await expect(page).toHaveURL(/#\/settings/);

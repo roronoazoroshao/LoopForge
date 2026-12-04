@@ -64,7 +64,7 @@ func TestClaudeGatewaySavedEndpointDiscoveryUsesRootURL(t *testing.T) {
 		return []assistantDiscoveredModel{{ID: "omniroute/model", Name: "OmniRoute Model"}}, nil
 	}
 	user := domain.User{
-		ClaudeCodeAPIKey: "omniroute-fixture-key",
+		ClaudeCodeAPIKey:  "omniroute-fixture-key",
 		ClaudeCodeBaseURL: "https://gateway.example/anthropic/v1",
 	}
 	listed, _ := assistantDiscoveredModelsFor(context.Background(), user, assistantEngineClaude)
@@ -80,7 +80,7 @@ func TestClaudeGatewayDoesNotOfferUnverifiedOfficialModelIDs(t *testing.T) {
 		return nil, nil
 	}
 	user := domain.User{
-		ClaudeCodeAPIKey: "fixture-empty-gateway-key",
+		ClaudeCodeAPIKey:  "fixture-empty-gateway-key",
 		ClaudeCodeBaseURL: "https://gateway.invalid/v1",
 	}
 	models, _ := assistantEngineModels(context.Background(), user, nil)

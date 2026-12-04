@@ -8837,3 +8837,20 @@ Object.assign(window.LF_I18N_VI, {
   "从模型服务商获取 API Key 或 Bearer Token": "Lấy API Key hoặc Bearer Token từ nhà cung cấp mô hình",
   "选择服务要求的认证方式，填入凭证和对应的 Base URL": "Chọn phương thức xác thực mà dịch vụ yêu cầu, rồi nhập thông tin xác thực cùng Base URL tương ứng"
 });
+
+// Latest upstream fixed platform UI copy; preserve opaque user-owned names at rendering boundaries.
+Object.assign(window.LF_I18N_VI, {
+  "＋ 引用项目资产": "+ Tham chiếu tài nguyên dự án",
+  "引用平台对象": "Tham chiếu tài nguyên nền tảng",
+  "搜索引用对象": "Tìm tài nguyên để tham chiếu",
+  "平台对象": "Tài nguyên nền tảng",
+  "存为流程草稿": "Lưu thành bản nháp quy trình",
+  "定时任务信息": "Chi tiết tác vụ theo lịch",
+  "正在调用模型…": "Đang gọi mô hình…",
+  "需要预装 ZCode CLI": "Cần cài đặt sẵn ZCode CLI",
+  "请确认所选执行机器或 Docker 工作区镜像已安装官方 CLI。": "Hãy bảo đảm CLI chính thức đã được cài trên máy thực thi đã chọn hoặc trong image Docker của workspace.",
+  "平台服务器已检测到 ZCode CLI": "Đã phát hiện ZCode CLI trên máy chủ nền tảng",
+  "使用独立执行机器或 Docker 工作区时，请确认该环境也已预装。": "Nếu dùng máy thực thi riêng hoặc workspace Docker, hãy bảo đảm ZCode cũng đã được cài trong môi trường đó.",
+  "平台服务器缺少 ZCode CLI": "Máy chủ nền tảng chưa cài ZCode CLI",
+  "请管理员在任务所用环境安装官方 CLI，并将 zcode 加入 PATH。": "Hãy nhờ quản trị viên cài CLI chính thức trong môi trường chạy tác vụ và thêm zcode vào PATH."
+});

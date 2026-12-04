@@ -8,7 +8,7 @@ import {password, appReady, chat, composer, openHome, openExecutorSetup} from '.
 // database because it consumes the one-time administrator setup.
 test.describe.configure({mode:'serial'});
 test.skip(process.env.LOOPFORGE_FRESH_INSTALL!=='1','Set LOOPFORGE_FRESH_INSTALL=1 against an installation with no accounts');
-test.use({trace:'off',screenshot:'off'});
+test.use({locale:'en-US',trace:'off',screenshot:'off'});
 
 const admin=process.env.LOOPFORGE_TEST_USER||'admin';
 const member=process.env.LOOPFORGE_UNCONFIGURED_USER||'first-run-member';

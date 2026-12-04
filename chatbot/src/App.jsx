@@ -65,7 +65,7 @@ import { CLIInstallAction, cliInstallDisplayNotice, isCLIInstallNotice } from ".
 import { credentialFieldForEngine, openCredentialSettings } from "./credentials";
 import { groupSessionHistory, scheduledSession, sessionProjectName } from "./session-history.js";
 import { runSessionState, sessionName, sessionReplyStatus, sessionTooltip, sidebarReplyStatus } from "./session-status.js";
-import { displayCopy } from "./display-copy.js";
+import { displayCopy, displayProjectName } from "./display-copy.js";
 import { unreadReply, useReadReplies } from "./session-unread.js";
 import ReferenceInput from "./ReferenceInput";
 import Participants, { Avatar, authorFor } from "./Participants";
@@ -1298,6 +1298,7 @@ export default function App() {
   const [collapsedTasks, setCollapsedTasks] = useState({});
   const [expandedTasks, setExpandedTasks] = useState({});
   const [scheduleJobs, setScheduleJobs] = useState([]);
+  const enabledPromptJobs = scheduleJobs.filter((job) => job.skipDispatch && job.enabled).length;
   const [runningScheduleId, setRunningScheduleId] = useState("");
 
   const activeSessionSummary = useMemo(
@@ -2603,6 +2604,7 @@ export default function App() {
                           const file = <Attachment key={a.id} attachment={a}
                             localPreviewURL={previews.uploaded.get(a.id)} sessionId={chat.session.id} onOpen={openArtifact} />;
                           if (!canPrepareWorkflowDraft || !isWorkflowDocument(a.name)) return file;
+                          const saveDraft = displayCopy("存为流程草稿");
                           return <div key={a.id} className="workflow-document">
                             {file}
                             <button type="button" disabled={uploading || chat.busy}
