@@ -119,12 +119,36 @@
   const dataAttr = (el, name) => !!el.closest(DATA_SEL) || (el.getAttribute('data-i18n-data-attrs') || '').split(/\s+/).includes(name);
   // A component may already write a localized title containing user-owned data.
   const skipAttr = (el, name) => (el.getAttribute('data-i18n-skip-attrs') || '').split(/\s+/).includes(name);
-  const escape = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const apiErrors = window.LF_I18N_API_ERRORS_EN || {};
-  const fragments = Object.keys(fragmentsDict).filter(k => k.length > 1 && !Object.hasOwn(apiErrors, k)).sort((a, b) => b.length - a.length);
-  const fragmentRE = fragments.length ? new RegExp('(?<![\\u3400-\\u9fff])(?:' + fragments.map(escape).join('|') + ')(?![\\u3400-\\u9fff])', 'g') : null;
-  const sentences = fragments.filter(k => k.length >= 6 && HAN.test(k));
-  const sentenceRE = sentences.length ? new RegExp(sentences.map(escape).join('|'), 'g') : null;
+  const fragmentKeys = Object.keys(fragmentsDict).filter(k => k.length > 1 && !Object.hasOwn(apiErrors, k)).sort((a, b) => b.length - a.length);
+  const fragmentHan = /[\u3400-\u9fff]/;
+  const groupFragments = keys => {
+    const groups = new Map();
+    for (const key of keys) {
+      const matches = groups.get(key[0]) || [];
+      matches.push(key);
+      groups.set(key[0], matches);
+    }
+    return groups;
+  };
+  const fragments = groupFragments(fragmentKeys);
+  const sentences = groupFragments(fragmentKeys.filter(key => key.length >= 6 && HAN.test(key)));
+  // Upstream's longest-match groups avoid compiling thousands of translations
+  // into one huge regex. VI uses the same bounded, data-safe matching policy.
+  function replaceFragments(text, groups, bounded) {
+    let output = '', previousEnd = 0;
+    for (let i = 0; i < text.length; i++) {
+      const candidates = groups.get(text[i]);
+      if (!candidates || (bounded && i > 0 && fragmentHan.test(text[i - 1]))) continue;
+      const key = candidates.find(candidate => text.startsWith(candidate, i) &&
+        (!bounded || !fragmentHan.test(text[i + candidate.length] || '')));
+      if (!key) continue;
+      output += text.slice(previousEnd, i) + fragmentsDict[key];
+      previousEnd = i + key.length;
+      i = previousEnd - 1;
+    }
+    return previousEnd ? output + text.slice(previousEnd) : text;
+  }
   const punct = [[/，/g, ', '], [/。/g, '. '], [/：/g, ': '], [/；/g, '; '], [/、/g, ', '], [/！/g, '! '], [/？/g, '? '], [/（/g, ' ('], [/）/g, ') '], [/「|」/g, '"'], [/『|』/g, '"']];
   const isVi = lang === 'vi';
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -289,8 +313,8 @@
       // Vietnamese dynamic phrases must be matched before fragments consume their units.
       for (const [re, rep] of countedNouns) out = out.replace(re, rep);
       if (isVi) for (const [re, rep] of patterns) out = out.replace(re, rep);
-      if (fragmentRE && HAN.test(out)) out = out.replace(fragmentRE, m => dict[m]);
-      if (sentenceRE && HAN.test(out)) out = out.replace(sentenceRE, m => dict[m]);
+      if (HAN.test(out)) out = replaceFragments(out, fragments, true);
+      if (HAN.test(out)) out = replaceFragments(out, sentences, false);
       if (!isVi) for (const [re, rep] of patterns) out = out.replace(re, rep);
     }
     if (out !== text) {
