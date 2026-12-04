@@ -71,7 +71,7 @@ test('English chat-workspace delivery and acceptance copy is fully English', asy
   assert.match(text, /Acceptance/);
   assert.match(text, /Changes were pushed straight to the shared branch/);
   assert.match(text, /Pushed directly/);
-  assert.match(text, /Changes were pushed directly to the shared branch with no MR/);
+  assert.match(text, /Changes were pushed directly to the shared branch. Once verified, close the requirement to complete acceptance/);
   // Tooltips are copy too: the repo/branch links point at the host platform.
   const attrs = [...host.querySelectorAll('[title],[aria-label],[placeholder]')]
     .flatMap((el) => ['title', 'aria-label', 'placeholder'].map((name) => el.getAttribute(name) || '')).join(' ');
@@ -81,8 +81,8 @@ test('English chat-workspace delivery and acceptance copy is fully English', asy
   assert.ok(!HAN.test(attrs), `Chinese left in English tooltips: ${attrs.match(/.{0,30}[㐀-鿿].{0,30}/)?.[0]}`);
 });
 
-test('Chinese chat-workspace delivery and acceptance copy is unchanged', async (t) => {
-  const { app, out } = await conversationPanes('');
+test('Chinese chat-workspace delivery and acceptance copy is unchanged with an explicit zh preference', async (t) => {
+  const { app, out } = await conversationPanes('zh');
   t.after(app.close);
   const text = squash(new JSDOM(out.delivery + out.pane + out.accept).window.document.body.textContent);
   assert.match(text, /对话交付/);

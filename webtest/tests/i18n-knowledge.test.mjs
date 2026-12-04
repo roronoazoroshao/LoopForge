@@ -114,7 +114,7 @@ test('English mode leaves no Chinese copy in the knowledge call history and keep
   const callers = [...root.querySelectorAll('.kb-usage-caller-main')].map(el => el.textContent);
   assert.deepEqual(callers, ['库存缺陷修复 LOOP', CHAT_TITLE]);
   const subs = [...root.querySelectorAll('.kb-usage-caller-jump .kb-usage-doc-sub')].map(el => el.textContent);
-  assert.deepEqual(subs, ['Implementation']);
+  assert.deepEqual(subs, ['开发实现'], 'user-owned Role/Node names remain byte-exact across locales');
 });
 
 test('caller sub-labels drop repeated role/node names and the kind already shown on the badge', async (t) => {

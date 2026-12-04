@@ -67,14 +67,14 @@ test('English mode keeps the requirement description as typed in the run header'
   assert.equal(short.querySelector('.run-header-copy').textContent, '验收：补充单测');
 });
 
-test('English mode still translates a requirement title that is a whole dictionary entry and the scheduled baseline title', async (t) => {
+test('English mode preserves an authored requirement title on dictionary collision and localizes the scheduled baseline label', async (t) => {
   const { app, window } = await fixture(t, 'en');
   const align = { ...run, workflowId: 'scheduled-baseline-align', workflowSnapshot: { id: 'scheduled-baseline-align', name: 'align', nodes: [] }, repository: { name: '新建项目' } };
   const approval = await rendered(window, app.evaluate(`approvalCardHTML(${JSON.stringify(align)})`));
   assert.equal(approval.querySelector('.ap-head b').textContent, '新建项目 · Confirm baseline alignment');
   app.evaluate(`state.data.issues[0].title='自由协作'`);
   const row = await rendered(window, app.evaluate(`runRowHTML(${JSON.stringify(run)},state.data.workflows)`));
-  assert.doesNotMatch(row.querySelector('.run-row-title').textContent, /[㐀-鿿]/);
+  assert.equal(row.querySelector('.run-row-title').textContent, '自由协作', 'authored issue title must not be dictionary-translated');
 });
 
 test('English approvals keep a standalone LOOP name even if it is a dictionary entry', async (t) => {

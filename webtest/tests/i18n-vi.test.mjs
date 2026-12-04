@@ -43,13 +43,24 @@ test('existing English and Chinese preferences still work', () => {
   assert.equal(zh.window.lfT('登录', 'Sign in'), '登录');
   assert.equal(fixture('invalid').root.lang, 'vi-VN');
 });
-test('Vietnamese catalogue only contains real source keys and nonempty translations', () => {
+test('Vietnamese fragments and exact-only messages cover English platform keys without leaking user data', () => {
   const { window } = fixture('vi');
-  for (const [key, value] of Object.entries(window.LF_I18N_VI)) {
-    assert.ok(Object.hasOwn(window.LF_I18N_EN, key), key);
-    assert.ok(value.trim(), key);
+  const fragments = window.LF_I18N_VI, exact = window.LF_I18N_EXACT_VI;
+  const english = { ...window.LF_I18N_EN, ...window.LF_I18N_EXACT_EN };
+  for (const [key, value] of Object.entries(fragments)) {
+    assert.ok(Object.hasOwn(window.LF_I18N_EN, key), `untrusted fragment key: ${key}`);
+    assert.ok(value.trim(), `empty Vietnamese fragment: ${key}`);
   }
-  assert.deepEqual(Object.keys(window.LF_I18N_VI).sort(), Object.keys(window.LF_I18N_EN).sort());
+  for (const [key, value] of Object.entries(exact)) {
+    assert.ok(Object.hasOwn(english, key), `untrusted exact-only key: ${key}`);
+    assert.ok(value.trim(), `empty Vietnamese exact-only copy: ${key}`);
+  }
+  // The 13 translated command/data-sensitive messages moved to exact-only.
+  // Test source coverage across BOTH dictionaries, not equal fragment counts.
+  assert.deepEqual(Object.keys(window.LF_I18N_EN).filter(key =>
+    !Object.hasOwn(fragments, key) && !Object.hasOwn(exact, key)), []);
+  assert.ok(Object.hasOwn(exact, '需要预装 ZCode CLI'));
+  assert.equal(Object.hasOwn(fragments, '需要预装 ZCode CLI'), false);
 });
 
 test('new conversation-outline upstream keys are fully mapped in English and Vietnamese', () => {
