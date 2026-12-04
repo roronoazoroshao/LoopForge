@@ -281,14 +281,36 @@ func (h *catalogHandlers) skillFile(c *gin.Context) {
 		}
 		c.JSON(http.StatusOK, saved)
 	case http.MethodDelete:
+		// Reauthorize the exact definition read by this handler, then
+		// recheck non-admin membership under the project lock in the repo.
+		if skill.ProjectID == "" {
+			if !h.requirePlatformAdmin(c) {
+				return
+			}
+		} else if !h.requireCatalogReader(c, skill.ProjectID) || !h.requireProjectWriter(c, skill.ProjectID) {
+			return
+		}
 		if rejectSourcedSkillWrite(c, skill) {
 			return
 		}
-		if err := h.repo.DeleteSkillFileWhenCurrent(skill, filePath); err != nil {
-			if errors.Is(err, repo.ErrSkillChanged) {
-				c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
-				return
+		var err error
+		if authRequired() && !h.isPlatformAdmin(c.Request) {
+			if user, ok := h.requestUser(c.Request, true); ok {
+				err = h.repo.DeleteSkillFileWhenCurrentForUser(skill, filePath, user.ID)
+			} else {
+				err = h.repo.DeleteSkillFileWhenCurrent(skill, filePath)
 			}
+		} else {
+			err = h.repo.DeleteSkillFileWhenCurrent(skill, filePath)
+		}
+		switch {
+		case errors.Is(err, repo.ErrSkillFileAccessDenied):
+			c.JSON(http.StatusForbidden, gin.H{"error": "只有项目成员、项目 Owner 或平台管理员可以修改该项目的内容"})
+			return
+		case errors.Is(err, repo.ErrSkillChanged):
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		case err != nil:
 			respond(c, err)
 			return
 		}

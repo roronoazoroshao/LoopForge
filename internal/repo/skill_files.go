@@ -434,20 +434,46 @@ func writeSkillFileRow(tx *gorm.DB, skillID string, file SkillFileInput, now tim
 
 // DeleteSkillFile removes one binary file and refreshes the manifest.
 func (r *CatalogRepo) DeleteSkillFile(skillID, path string) error {
-	return r.deleteSkillFile(skillID, path, nil)
+	return r.deleteSkillFile(skillID, path, nil, nil)
 }
 
 // DeleteSkillFileWhenCurrent enforces the same revision and source guard for
 // a regular catalog file deletion.
 func (r *CatalogRepo) DeleteSkillFileWhenCurrent(expected domain.SkillDefinition, path string) error {
-	return r.deleteSkillFile(expected.ID, path, &expected)
+	return r.deleteSkillFile(expected.ID, path, &expected, nil)
 }
 
-func (r *CatalogRepo) deleteSkillFile(skillID, path string, expected *domain.SkillDefinition) error {
+// DeleteSkillFileWhenCurrentForUser serializes deletion with project member
+// revocation and revalidates live write access inside the same transaction.
+func (r *CatalogRepo) DeleteSkillFileWhenCurrentForUser(expected domain.SkillDefinition, path string, userID int64) error {
+	return r.deleteSkillFile(expected.ID, path, &expected, &userID)
+}
+
+func (r *CatalogRepo) deleteSkillFile(skillID, path string, expected *domain.SkillDefinition, writerID *int64) error {
 	if skillID == "" || path == "" {
 		return errors.New("skill id and path are required")
 	}
 	return r.DB.Transaction(func(tx *gorm.DB) error {
+		if writerID != nil && expected != nil && expected.ProjectID != "" {
+			if r.projects == nil {
+				return ErrSkillFileAccessDenied
+			}
+			// Project membership writes lock this row first. Recheck ACL
+			// under the lock so revocation and deletion cannot cross.
+			if err := r.projects.lockProjectInTx(tx, expected.ProjectID); err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrSkillFileAccessDenied
+				}
+				return err
+			}
+			project, err := r.projects.projectWithMembersInTx(tx, expected.ProjectID)
+			if err != nil {
+				return err
+			}
+			if (project.OwnerID != 0 || len(project.Members) > 0) && !project.HasWritableMember(*writerID) {
+				return ErrSkillFileAccessDenied
+			}
+		}
 		skill, err := r.lockedSkill(tx, skillID)
 		if err != nil {
 			return err

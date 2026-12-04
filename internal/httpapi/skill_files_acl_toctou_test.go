@@ -13,6 +13,8 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/repo"
+
+	"github.com/gin-gonic/gin"
 )
 
 type heldSkillFileBody struct {
@@ -111,5 +113,117 @@ func TestSkillFileConditionalPutRevokedDuringBodyRead(t *testing.T) {
 	other, ok := f.s.SkillFileContent(skillID, "references/keep.txt")
 	if !ok || !bytes.Equal(other, sibling) {
 		t.Fatal("revoked PUT changed an unrelated skill file")
+	}
+}
+
+// A request that passed the real global auth + project ACL middleware may not
+// delete a private Skill file after its project membership is revoked.
+func TestSkillFileDeleteRevokedAfterAssetMiddleware(t *testing.T) {
+	t.Setenv("AGENTFLOW_AUTH_REQUIRED", "true")
+	f := cvBNewHTTPFixture(t)
+	for _, login := range []string{"delete-race-owner", "delete-race-writer", "delete-race-outsider"} {
+		if err := f.s.PutUser(domain.User{LoginName: login}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owner, _ := f.s.UserByLoginName("delete-race-owner")
+	writer, _ := f.s.UserByLoginName("delete-race-writer")
+	outsider, _ := f.s.UserByLoginName("delete-race-outsider")
+	const projectID, skillID = "delete-race-project", "delete-race-skill"
+	if err := f.s.PutProject(domain.Project{
+		ID: projectID, Name: "Delete revocation race", OwnerID: owner.ID,
+		Members: []domain.ProjectMember{{UserID: writer.ID, Role: domain.ProjectRoleMember}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	original := []byte("# original skill")
+	if err := f.s.PutSkillSnapshot(
+		domain.SkillDefinition{ID: skillID, Name: "Revocable private Skill", ProjectID: projectID},
+		[]repo.SkillFileInput{{Path: "SKILL.md", Content: original}}, true,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	// Match the production order: authentication -> stored-asset write guard
+	// -> file handler. The extra gate only pauses after both checks succeed.
+	d := &deps{repo: f.s}
+	gatePassed, resume := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(resume) })
+	var gateOnce sync.Once
+	router := gin.New()
+	router.Use((&tokenHandlers{deps: d}).userAccessAuth())
+	router.Use(d.assetWriteGuard())
+	router.Use(func(c *gin.Context) {
+		gateOnce.Do(func() { close(gatePassed) })
+		<-resume
+		c.Next()
+	})
+	router.DELETE("/api/skills/:id/files/*path", (&catalogHandlers{deps: d}).skillFile)
+
+	// An outsider with a guessed private file path must never reach DELETE.
+	outsideReq := authedRequest(t, httptest.NewRequest(http.MethodDelete, "/api/skills/"+skillID+"/files/SKILL.md", nil), outsider)
+	outsideRec := httptest.NewRecorder()
+	router.ServeHTTP(outsideRec, outsideReq)
+	if outsideRec.Code != http.StatusForbidden && outsideRec.Code != http.StatusNotFound {
+		t.Fatalf("outsider DELETE status = %d, want 403/404", outsideRec.Code)
+	}
+	if content, ok := f.s.SkillFileContent(skillID, "SKILL.md"); !ok || !bytes.Equal(content, original) {
+		t.Fatal("outsider DELETE mutated private Skill file")
+	}
+
+	req := authedRequest(t, httptest.NewRequest(http.MethodDelete, "/api/skills/"+skillID+"/files/SKILL.md", nil), writer)
+	rec, completed := httptest.NewRecorder(), make(chan struct{})
+	go func() {
+		defer close(completed)
+		router.ServeHTTP(rec, req)
+	}()
+	t.Cleanup(func() {
+		unblock()
+		select {
+		case <-completed:
+		case <-time.After(5 * time.Second):
+			t.Error("DELETE handler did not finish after release")
+		}
+	})
+	select {
+	case <-gatePassed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("DELETE did not pass middleware while writer was allowed")
+	}
+	project, ok := f.s.Project(projectID)
+	if !ok || !project.HasWritableMember(writer.ID) {
+		t.Fatal("writer must be authorized before the revoke")
+	}
+	project.Members = []domain.ProjectMember{}
+	if err := f.s.PutProject(project); err != nil {
+		t.Fatal(err)
+	}
+	revoked, _ := f.s.Project(projectID)
+	if revoked.HasWritableMember(writer.ID) {
+		t.Fatal("writer membership was not revoked")
+	}
+	unblock()
+	select {
+	case <-completed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("DELETE did not complete after revocation")
+	}
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("revoked writer DELETE status = %d, want 403: %s", rec.Code, rec.Body.String())
+	}
+	got, ok := f.s.SkillFileContent(skillID, "SKILL.md")
+	if !ok || !bytes.Equal(got, original) {
+		t.Fatalf("revoked writer deleted private file: exists=%v, content=%q", ok, got)
+	}
+
+	// Revocation must not interfere with an owner deleting their own file.
+	ownerReq := authedRequest(t, httptest.NewRequest(http.MethodDelete, "/api/skills/"+skillID+"/files/SKILL.md", nil), owner)
+	ownerRec := httptest.NewRecorder()
+	router.ServeHTTP(ownerRec, ownerReq)
+	if ownerRec.Code != http.StatusOK {
+		t.Fatalf("owner DELETE status = %d, want 200: %s", ownerRec.Code, ownerRec.Body.String())
+	}
+	if _, ok := f.s.SkillFileContent(skillID, "SKILL.md"); ok {
+		t.Fatal("owner DELETE did not remove file")
 	}
 }
