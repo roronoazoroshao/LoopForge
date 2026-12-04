@@ -415,7 +415,7 @@ function sopCardAriaLabel(w,generic=false,readOnly=false){
   const prefix=generic&&readOnly
     ?lfT('查看通用模板：','View built-in template: ','Xem mẫu chung: ')
     :generic?lfT('使用通用模板：','Use generic template: ','Sử dụng mẫu chung: ')
-    :lfT('打开流程设计器：','Open workflow designer: ','Mở trình thiết kế quy trình: ');
+    :lfT('打开流程设计器：','Open LOOP designer: ','Mở trình thiết kế LOOP: ');
   return escapeHTML(prefix+sopDisplayName(w));
 }
 function projectSOPCard(w,m={},counts={active:0,waiting:0}){
@@ -828,8 +828,11 @@ function renderSOPCatalog(){
   const live=liveRuns();
   const all=[...metrics.values()],totalRuns=all.reduce((n,m)=>n+(m.totalRuns||0),0),succeeded=all.reduce((n,m)=>n+(m.succeededRuns||0),0),failed=all.reduce((n,m)=>n+(m.failedRuns||0),0),tokens=all.reduce((n,m)=>n+(m.totalTokens||0),0);
   const {active,waiting}=sopRunCounts(live);
-  const scopeLabel=state.sopScope==='generic'?lfT('通用','generic','dùng chung'):state.sopScope==='shared'?lfT('共享','shared','được chia sẻ'):state.sopScope==='archived'?lfT('已归档','archived','đã lưu trữ'):lfT('项目','project','của dự án');
-  $('#sopOverview').innerHTML=`<div class="overview-metric primary"><span>${lfT('本项目运行','Project runs','Lượt thực thi dự án')}</span><b>${totalRuns}</b><small>${lfT(`${workflows.length} 条${scopeLabel} LOOP`,`${workflows.length} ${scopeLabel} LOOPs`,`${workflows.length} LOOP ${scopeLabel}`)}</small></div><div class="overview-metric success"><span>${lfT('已闭环','Completed','Đã hoàn tất')}</span><b>${succeeded}</b><small>${totalRuns?percent(succeeded*100/totalRuns):lfT('暂无运行','No runs','Chưa có lượt thực thi')}</small></div><div class="overview-metric live"><span>${lfT('执行中','Running')}</span><b>${active}</b></div><div class="overview-metric"><span>${lfT('待确认','Awaiting confirmation')}</span><b>${waiting}</b>${waiting?`<button type="button" class="sop-status-link" data-project-waiting>${lfT('查看待确认运行','View runs awaiting confirmation')}</button>`:''}</div><div class="overview-metric danger${failed>0?' is-bad':''}"><span>${lfT('失败运行','Failed runs','Lượt thực thi thất bại')}</span><b>${failed}</b><small>${totalRuns?percent(failed*100/totalRuns):'0%'}</small></div><div class="overview-metric"><span>${lfT('Token 消耗','Token usage','Token đã dùng')}</span><b>${formatTokens(tokens)}</b><small>${lfT('当前项目累计','Current project total','Tổng của dự án hiện tại')}</small></div>`;
+  const scopeLabels={project:['项目','project','của dự án'],shared:['共享','shared','được chia sẻ'],generic:['通用','built-in','dùng chung'],archived:['已归档','archived','đã lưu trữ']};
+  const [scopeZh,scopeEn,scopeVi]=scopeLabels[state.sopScope]||scopeLabels.project;
+  const count=workflows.length;
+  const scopeSummary=lfT(`${count} 条${scopeZh} LOOP`,`${count} ${scopeEn} ${count===1?'LOOP':'LOOPs'}`,`${count} LOOP ${scopeVi}`);
+  $('#sopOverview').innerHTML=`<div class="overview-metric primary"><span>${lfT('本项目运行','Project runs','Lượt thực thi dự án')}</span><b>${totalRuns}</b><small>${scopeSummary}</small></div><div class="overview-metric success"><span>${lfT('已闭环','Completed','Đã hoàn tất')}</span><b>${succeeded}</b><small>${totalRuns?percent(succeeded*100/totalRuns):lfT('暂无运行','No runs','Chưa có lượt thực thi')}</small></div><div class="overview-metric live"><span>${lfT('执行中','Running')}</span><b>${active}</b></div><div class="overview-metric"><span>${lfT('待确认','Awaiting confirmation')}</span><b>${waiting}</b>${waiting?`<button type="button" class="sop-status-link" data-project-waiting>${lfT('查看待确认运行','View runs awaiting confirmation')}</button>`:''}</div><div class="overview-metric danger${failed>0?' is-bad':''}"><span>${lfT('失败运行','Failed runs','Lượt thực thi thất bại')}</span><b>${failed}</b><small>${totalRuns?percent(failed*100/totalRuns):'0%'}</small></div><div class="overview-metric"><span>${lfT('Token 消耗','Token usage','Token đã dùng')}</span><b>${formatTokens(tokens)}</b><small>${lfT('当前项目累计','Current project total','Tổng của dự án hiện tại')}</small></div>`;
   const waitingLink=$('#sopOverview [data-project-waiting]');
   if(waitingLink)waitingLink.onclick=()=>openScopedRunList('waiting');
   const filter=$('#sopHealthFilter')?.value||'all',sort=$('#sopSort')?.value||'recent';

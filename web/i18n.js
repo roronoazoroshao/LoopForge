@@ -9,6 +9,7 @@
     const value = ['zh', 'en', 'vi'].includes(next) ? next : 'vi';
     const current = ['zh', 'en', 'vi'].includes(root.dataset.lang) ? root.dataset.lang : 'vi';
     if (value === current || root.classList.contains('lang-leaving')) return;
+    window.lfLanguageCookie?.(value);
     try { localStorage.setItem('loopforge.lang', value); } catch { /* A blocked store keeps the previous language after reload. */ }
     // Let forms save drafts before the language switch forces a reload.
     try { window.dispatchEvent(new Event('loopforge:lang-leave')); } catch { /* Listeners must not block the switch. */ }
@@ -40,8 +41,14 @@
   function bindLangSwitch() {
     const current = ['zh', 'en', 'vi'].includes(root.dataset.lang) ? root.dataset.lang : 'vi';
     document.querySelectorAll('.lang-switch').forEach(group => {
+      if (current === 'en') group.setAttribute('aria-label', 'Language');
       group.querySelectorAll('[data-lang-value]').forEach(btn => {
         const on = btn.dataset.langValue === current;
+        if (current === 'en') {
+          const chinese = btn.dataset.langValue === 'zh';
+          if (chinese && btn.textContent.trim() === '中') btn.textContent = 'ZH';
+          btn.setAttribute('aria-label', chinese ? 'Chinese' : 'English');
+        }
         btn.classList.toggle('active', on);
         btn.setAttribute('aria-checked', String(on));
         btn.tabIndex = on ? 0 : -1;
@@ -95,7 +102,10 @@
   };
   if (lang === 'zh') return;
 
-  const dict = lang === 'vi' ? {...(window.LF_I18N_EN || {}), ...(window.LF_I18N_VI || {})} : (window.LF_I18N_EN || {});
+  const fragmentsDict = lang === 'vi' ? {...(window.LF_I18N_EN || {}), ...(window.LF_I18N_VI || {})} : (window.LF_I18N_EN || {});
+  // The upstream English exact catalog is used only for whole UI strings;
+  // never fragment-rewrite user-authored names or Vietnamese source copy.
+  const dict = lang === 'en' ? {...fragmentsDict, ...(window.LF_I18N_EXACT_EN || {})} : fragmentsDict;
   const HAN = /[\u3400-\u9fff\u300c\u300d\uff0c\u3002\uff1a\uff08\uff09\u3001\uff1b\uff01\uff1f]/;
   const SKIP = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'CODE', 'PRE', 'NOSCRIPT']);
   const SKIP_SEL = '[data-i18n-skip],.monaco-editor,.xterm,.log-line,.run-log,.markdown-body,[contenteditable="true"]';
@@ -111,7 +121,7 @@
   const skipAttr = (el, name) => (el.getAttribute('data-i18n-skip-attrs') || '').split(/\s+/).includes(name);
   const escape = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const apiErrors = window.LF_I18N_API_ERRORS_EN || {};
-  const fragments = Object.keys(dict).filter(k => k.length > 1 && !Object.hasOwn(apiErrors, k)).sort((a, b) => b.length - a.length);
+  const fragments = Object.keys(fragmentsDict).filter(k => k.length > 1 && !Object.hasOwn(apiErrors, k)).sort((a, b) => b.length - a.length);
   const fragmentRE = fragments.length ? new RegExp('(?<![\\u3400-\\u9fff])(?:' + fragments.map(escape).join('|') + ')(?![\\u3400-\\u9fff])', 'g') : null;
   const sentences = fragments.filter(k => k.length >= 6 && HAN.test(k));
   const sentenceRE = sentences.length ? new RegExp(sentences.map(escape).join('|'), 'g') : null;
@@ -317,7 +327,9 @@
       if (name === 'data-meta' && el.tagName !== 'OPTION') continue;
       const value = el.getAttribute && el.getAttribute(name);
       if (value && HAN.test(value)) {
-        const next = dataAttr(el, name) ? translateExact(value) : translate(value);
+        const buildTitle = name === 'title' && el.classList.contains('loopforge-build');
+        const next = buildTitle ? value.replace(/^镜像版本 /, 'Build commit ')
+          : dataAttr(el, name) ? translateExact(value) : translate(value);
         if (next !== value) el.setAttribute(name, next);
       }
     }
@@ -342,10 +354,14 @@
       else if (r.type === 'attributes') translateAttrs(r.target);
     }
   });
+  window.lfTranslateRoot = node => {
+    if (node.nodeType === 11) node.childNodes.forEach(walk);
+    else walk(node);
+    observer.observe(node, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ATTRS});
+  };
   function start() {
-    walk(document.body);
+    window.lfTranslateRoot(document.body);
     translateTitle();
-    observer.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ATTRS});
     const title = document.querySelector('title');
     if (title) new MutationObserver(translateTitle).observe(title, {childList: true, characterData: true, subtree: true});
   }

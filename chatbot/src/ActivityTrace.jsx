@@ -430,6 +430,7 @@ export default function ActivityTrace({
   narration = null,
   citationProps = null,
 }) {
+  const english = document.documentElement.dataset.lang === "en";
   const [expanded, setExpanded] = useState(false);
   const [now, setNow] = useState(Date.now);
   // Fold the trace once its turn finishes (a LOOP node keeps this instance).

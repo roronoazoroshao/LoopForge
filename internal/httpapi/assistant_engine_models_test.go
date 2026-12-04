@@ -56,7 +56,7 @@ func TestClaudeGatewaySavedEndpointDiscoveryUsesRootURL(t *testing.T) {
 	previous := assistantEngineDiscover
 	t.Cleanup(func() { assistantEngineDiscover = previous })
 	var called bool
-	assistantEngineDiscover = func(_ context.Context, anthropic bool, key, baseURL string) ([]assistantDiscoveredModel, error) {
+	assistantEngineDiscover = func(_ context.Context, _ string, anthropic bool, key, baseURL string) ([]assistantDiscoveredModel, error) {
 		called = true
 		if !anthropic || key != "omniroute-fixture-key" || baseURL != "https://gateway.example/anthropic" {
 			t.Errorf("unexpected Claude model discovery: anthropic=%v endpoint=%q", anthropic, baseURL)
@@ -64,7 +64,7 @@ func TestClaudeGatewaySavedEndpointDiscoveryUsesRootURL(t *testing.T) {
 		return []assistantDiscoveredModel{{ID: "omniroute/model", Name: "OmniRoute Model"}}, nil
 	}
 	user := domain.User{
-		ClaudeCodeAPIKey: "omniroute-fixture-key",
+		ClaudeCodeAPIKey:  "omniroute-fixture-key",
 		ClaudeCodeBaseURL: "https://gateway.example/anthropic/v1",
 	}
 	listed, _ := assistantDiscoveredModelsFor(context.Background(), user, assistantEngineClaude)
@@ -76,11 +76,11 @@ func TestClaudeGatewaySavedEndpointDiscoveryUsesRootURL(t *testing.T) {
 func TestClaudeGatewayDoesNotOfferUnverifiedOfficialModelIDs(t *testing.T) {
 	previous := assistantEngineDiscover
 	t.Cleanup(func() { assistantEngineDiscover = previous })
-	assistantEngineDiscover = func(_ context.Context, anthropic bool, key, endpoint string) ([]assistantDiscoveredModel, error) {
+	assistantEngineDiscover = func(_ context.Context, _ string, anthropic bool, key, endpoint string) ([]assistantDiscoveredModel, error) {
 		return nil, nil
 	}
 	user := domain.User{
-		ClaudeCodeAPIKey: "fixture-empty-gateway-key",
+		ClaudeCodeAPIKey:  "fixture-empty-gateway-key",
 		ClaudeCodeBaseURL: "https://gateway.invalid/v1",
 	}
 	models, _ := assistantEngineModels(context.Background(), user, nil)
