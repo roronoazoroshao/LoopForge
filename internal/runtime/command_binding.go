@@ -154,20 +154,8 @@ func bindCommand(ctx context.Context, sandbox Sandbox, workspace string, command
 			}
 			bound.Argv = argv
 		case BindClaudeCode:
-			key := strings.TrimSpace(credentials.ClaudeCode.APIKey)
-			if key == "" {
+			if !BindClaudeCodeCredential(bound.environment, credentials.ClaudeCode.APIKey, credentials.ClaudeCode.BaseURL) {
 				return CommandSpec{}, fmt.Errorf("需求责任人未配置 Claude Code API Key，请在个人配置中配置")
-			}
-			baseURL := ClaudeGatewayBaseURL(credentials.ClaudeCode.BaseURL)
-			if baseURL == "" {
-				baseURL = "https://api.anthropic.com"
-			}
-			BindClaudeCodeEndpoint(bound.environment, baseURL)
-			if baseURL == "https://api.anthropic.com" {
-				bound.environment["ANTHROPIC_API_KEY"] = key
-			} else {
-				// Custom gateways use bearer tokens only; API_KEY takes precedence in Claude Code.
-				bound.environment["ANTHROPIC_AUTH_TOKEN"] = key
 			}
 		case BindAgentCLI:
 			var home AgentCLIHome
@@ -482,6 +470,7 @@ func writeGitAskPass(workspace, path string) error {
 }
 
 // A container's executable is resolved in its own filesystem, not the host.
+// Native Cursor bindings must not point to the known Grok launcher alias.
 func rejectKnownCursorMismatch(sandbox Sandbox, provider string, argv []string) error {
 	if provider == AgentCLICursor && len(argv) > 0 && sandboxDriver(sandbox) != "docker" && KnownCursorBinaryMismatch(argv[0]) {
 		return fmt.Errorf("Cursor CLI: cursor-agent resolves to Grok; configure the official Cursor executable")

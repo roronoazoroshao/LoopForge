@@ -279,6 +279,7 @@ type UserCredentialUpdate struct {
 	CodexModels                  *[]domain.CLIModel        `json:"codexModels"`
 	ClaudeCodeAPIKey             string                    `json:"claudeCodeApiKey"`
 	ClaudeCodeAPIKeyClear        bool                      `json:"claudeCodeApiKeyClear"`
+	ClaudeCodeAuthMode           string                    `json:"claudeCodeAuthMode"`
 	ClaudeCodeBaseURL            *string                   `json:"claudeCodeBaseUrl"`
 	ClaudeCodeModels             *[]domain.CLIModel        `json:"claudeCodeModels"`
 	// AgentCLICredentials updates the agent CLIs by kind; absent fields keep
@@ -355,8 +356,19 @@ func (r *UsersRepo) updateUserCredentials(id int64, update UserCredentialUpdate)
 	}
 	if update.ClaudeCodeAPIKeyClear {
 		user.ClaudeCodeAPIKey = ""
-	} else if value := strings.TrimSpace(update.ClaudeCodeAPIKey); value != "" {
-		user.ClaudeCodeAPIKey = value
+	} else if value := update.ClaudeCodeAPIKey; strings.TrimSpace(value) != "" || update.ClaudeCodeAuthMode != "" {
+		if value == "" {
+			value = user.ClaudeCodeAPIKey
+		}
+		targetBaseURL := user.ClaudeCodeBaseURL
+		if update.ClaudeCodeBaseURL != nil {
+			targetBaseURL = strings.TrimSpace(*update.ClaudeCodeBaseURL)
+		}
+		credential, err := domain.NormalizeClaudeCodeCredentialForEndpoint(value, update.ClaudeCodeAuthMode, targetBaseURL)
+		if err != nil {
+			return domain.User{}, err
+		}
+		user.ClaudeCodeAPIKey = credential
 	}
 	if update.CodexBaseURL != nil {
 		user.CodexBaseURL = strings.TrimSpace(*update.CodexBaseURL)

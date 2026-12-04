@@ -3,7 +3,33 @@ package runtime
 import (
 	"net/url"
 	"strings"
+
+	"agentflow/internal/domain"
 )
+
+// BindClaudeCodeCredential selects exactly one authentication variable for a
+// personal key or gateway token. A runner's local login stays independent.
+func BindClaudeCodeCredential(env map[string]string, credential, baseURL string) bool {
+	secret, mode := domain.SplitClaudeCodeCredentialForEndpoint(credential, baseURL)
+	if secret == "" {
+		return false
+	}
+	env["ANTHROPIC_API_KEY"] = ""
+	env["ANTHROPIC_AUTH_TOKEN"] = ""
+	env["CLAUDE_CODE_OAUTH_TOKEN"] = ""
+	if mode == domain.ClaudeCodeAuthBearer {
+		env["ANTHROPIC_AUTH_TOKEN"] = secret
+	} else {
+		env["ANTHROPIC_API_KEY"] = secret
+	}
+	// Claude Code appends /v1/messages itself. Accept dashboard URLs ending
+	// in /v1 without producing a duplicate /v1/v1/messages path; do not
+	// mutate the owner's stored Base URL.
+	cliBaseURL := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	cliBaseURL = strings.TrimSuffix(cliBaseURL, "/v1")
+	BindClaudeCodeEndpoint(env, cliBaseURL)
+	return true
+}
 
 // BindClaudeCodeEndpoint configures the Anthropic Messages endpoint and its
 // provider-specific protocol options for both local and runner invocations.
