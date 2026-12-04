@@ -143,17 +143,17 @@ func (h *catalogHandlers) upgradeGenericTemplateAgent(existing *domain.AgentDefi
 	_ = h.repo.PutAgent(*existing)
 }
 
-func (h *catalogHandlers) cloneGenericTemplateRules(sources []domain.RuleDefinition, projectID string, now time.Time, lang locale.Language) (map[string]string, error) {
+func (h *catalogHandlers) cloneGenericTemplateRules(sources []domain.RuleDefinition, projectID string, now time.Time, _ locale.Language) (map[string]string, error) {
 	remap := make(map[string]string, len(sources))
 	for _, source := range sources {
 		if existing, found := findGenericProjectClone(source.ID, projectID, h.repo.Rule, func(v domain.RuleDefinition) string { return v.ProjectID }); found {
 			remap[source.ID] = existing.ID
 			continue
 		}
+		// A Generic template is administrator-editable. Its Rule fields are
+		// executable project content, not trusted locale captions. Keep all
+		// author-owned bytes unchanged when persisting the project clone.
 		rule := source
-		rule.Name = lang.Message(rule.Name)
-		rule.Description = lang.Message(rule.Description)
-		rule.Content = lang.Message(rule.Content)
 		rule.ID = h.availableGenericRuleID(source.ID, projectID)
 		rule.ProjectID = projectID
 		rule.Shared = false

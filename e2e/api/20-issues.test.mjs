@@ -215,7 +215,7 @@ test('delete: execution history requires force; a waiting run blocks deletion', 
   const vietnameseBusy = await api('DELETE', `/api/issues/${doomed.id}?force=true`, undefined, {
     expect: 409, headers: { 'X-LoopForge-Language': 'vi' },
   });
-  assert.match(vietnameseBusy.error, /Mục hoặc tài nguyên liên quan đã thay đổi/);
+  assert.match(vietnameseBusy.error, /Một lượt chạy vẫn đang mở/);
   assert.equal(vietnameseBusy.deletionBlock?.runId, doomed.runId);
   assert.equal((await get(`/api/issues/${doomed.id}`)).issue.id, doomed.id);
 

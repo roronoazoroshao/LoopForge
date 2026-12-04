@@ -22,14 +22,13 @@ const (
 type languageKey struct{}
 
 // Request uses a browser's explicit preference before its negotiated language.
-// The web app sends its default Vietnamese cookie; bare legacy integrations retain Chinese.
+// Calls without a language retain the legacy default used by integrations.
 func Request(r *http.Request) Language {
-	isSupported := func(lang Language) bool { return lang == Vietnamese || lang == English || lang == Chinese }
-	if explicit := Language(r.Header.Get("X-LoopForge-Language")); isSupported(explicit) {
+	if explicit := Language(r.Header.Get("X-LoopForge-Language")); explicit == English || explicit == Chinese || explicit == Vietnamese {
 		return explicit
 	}
 	if cookie, err := r.Cookie(Cookie); err == nil {
-		if explicit := Language(cookie.Value); isSupported(explicit) {
+		if explicit := Language(cookie.Value); explicit == English || explicit == Chinese || explicit == Vietnamese {
 			return explicit
 		}
 	}
@@ -42,10 +41,10 @@ func Request(r *http.Request) Language {
 		switch base.String() {
 		case "mul", "und": // Wildcards and unspecified languages carry no preference.
 			continue
-		case "vi":
-			return Vietnamese
 		case "zh":
 			return Chinese
+		case "vi":
+			return Vietnamese
 		default:
 			return English
 		}
@@ -58,30 +57,32 @@ func WithContext(ctx context.Context, lang Language) context.Context {
 }
 
 func FromContext(ctx context.Context) Language {
-	switch lang, _ := ctx.Value(languageKey{}).(Language); lang {
-	case English:
-		return English
-	case Vietnamese:
-		return Vietnamese
+	lang, _ := ctx.Value(languageKey{}).(Language)
+	switch lang {
+	case English, Vietnamese:
+		return lang
 	default:
 		return Chinese
 	}
 }
 
-// Text selects localized platform copy. English is the safe fallback for new
-// translations not yet available in Vietnamese, rather than leaking Chinese
-// strings into Vietnamese UI. Data and technical identifiers are not rewritten.
+// Text keeps the historic two-argument callers and permits Vietnamese copy.
+// If a caller has not supplied Vietnamese text yet, English is preferred.
 func (l Language) Text(zh, en string, vi ...string) string {
-	if l == Vietnamese {
+	switch l {
+	case English:
+		return en
+	case Vietnamese:
 		if len(vi) > 0 && vi[0] != "" {
 			return vi[0]
 		}
+		if translated, ok := VietnameseMessage(zh); ok {
+			return translated
+		}
 		return en
+	default:
+		return zh
 	}
-	if l == English {
-		return en
-	}
-	return zh
 }
 
 // ForMessage is used for integrations such as chat bots which have no browser.

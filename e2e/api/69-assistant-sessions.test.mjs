@@ -134,7 +134,7 @@ test('generation endpoints answer for an idle conversation', async () => {
   const vietnameseSteer = await post(`${path}/generation/steer`, { content: 'This should require a running turn' }, {
     expect: 409, headers: { 'X-LoopForge-Language': 'vi' },
   });
-  assert.match(vietnameseSteer.error, /Mục hoặc tài nguyên liên quan đã thay đổi/);
+  assert.match(vietnameseSteer.error, /Hiện không có lượt trả lời nào đang diễn ra/);
   const english = { headers: { 'X-LoopForge-Language': 'en' } };
   const englishSteer = await post(`${path}/generation/steer`, { content: 'This should require a running turn' }, { ...english, expect: 409 });
   assert.equal(englishSteer.error, 'There is no reply in progress.');

@@ -182,5 +182,9 @@
   "飞书开放平台地址（可选）": "Feishu Open API URL (Optional)",
   "请提供 projectId 和 GitHub 仓库地址 repoUrl，名称和仓库标识会自动识别": "Enter projectId and the GitHub repository URL (repoUrl). The repository name and ID are detected automatically.",
   "飞书知识库 / 云文档": "Feishu Wiki / Docs",
-  "默认运行沙箱不能删除；可编辑配置或新建其他沙箱": "The default sandbox cannot be deleted; edit its settings or create another sandbox."
+  "默认运行沙箱不能删除；可编辑配置或新建其他沙箱": "The default sandbox cannot be deleted; edit its settings or create another sandbox.",
+  "请选择有效的 Claude Code 认证方式": "Please choose a valid Claude Code authentication method.",
+  "请填写有效的 Claude Code Bearer Token": "Enter a valid Claude Code Bearer token.",
+  "请先填写 Claude Code API Key 或 Bearer Token": "Configure a Claude Code API key or Bearer token first.",
+  "请填写有效的 Claude Code API Key": "Enter a valid Claude Code API key."
 }

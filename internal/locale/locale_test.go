@@ -56,8 +56,8 @@ func TestVietnameseTextFallbackAndExplicitTranslation(t *testing.T) {
 }
 
 func TestVietnameseMessageKeepsUserDataAndUsesKnownCopy(t *testing.T) {
-	if got := Vietnamese.Message("下载诊断"); got != "Download diagnostics" {
-		t.Fatalf("known message should use safe English fallback, got %q", got)
+	if got := Vietnamese.Message("下载诊断"); got != "Tải thông tin chẩn đoán" {
+		t.Fatalf("known message should use Vietnamese platform copy, got %q", got)
 	}
 	if got := Vietnamese.Message("Tên dự án do người dùng nhập"); got != "Tên dự án do người dùng nhập" {
 		t.Fatalf("user content was modified: %q", got)

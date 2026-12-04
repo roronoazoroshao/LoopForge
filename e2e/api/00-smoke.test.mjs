@@ -100,7 +100,7 @@ test('GET /api/knowledge/sources answers 503 with a reason when the knowledge ba
     expect: 503, raw: true, headers: { 'X-LoopForge-Language': 'vi' },
   });
   assert.equal(vietnamese.headers.get('content-language'), 'vi-VN');
-  assert.match(vietnamese.data.error, /Dịch vụ cần thiết đang không khả dụng/);
+  assert.match(vietnamese.data.error, /Chưa kết nối kho tri thức/);
   const english = await api('GET', '/api/knowledge/sources', undefined, {
     expect: 503, raw: true, headers: { 'Accept-Language': 'en-US' },
   });

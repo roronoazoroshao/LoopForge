@@ -102,15 +102,21 @@
   };
   if (lang === 'zh') return;
 
-  const fragmentsDict = lang === 'vi' ? {...(window.LF_I18N_EN || {}), ...(window.LF_I18N_VI || {})} : (window.LF_I18N_EN || {});
-  // The upstream English exact catalog is used only for whole UI strings;
-  // never fragment-rewrite user-authored names or Vietnamese source copy.
-  const dict = lang === 'en' ? {...fragmentsDict, ...(window.LF_I18N_EXACT_EN || {})} : fragmentsDict;
+  // Broad fragments are only the established platform dictionary. Tencent's
+  // exact English catalog includes sentence fragments and command-like strings:
+  // never allow those entries to replace substrings in user-authored content.
+  const fragmentsDict = lang === 'vi'
+    ? {...(window.LF_I18N_EN || {}), ...(window.LF_I18N_VI || {})}
+    : (window.LF_I18N_EN || {});
+  const exactDict = lang === 'vi'
+    ? (window.LF_I18N_EXACT_VI || {})
+    : (window.LF_I18N_EXACT_EN || {});
+  const dict = {...fragmentsDict, ...exactDict};
   const HAN = /[\u3400-\u9fff\u300c\u300d\uff0c\u3002\uff1a\uff08\uff09\u3001\uff1b\uff01\uff1f]/;
   const SKIP = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'CODE', 'PRE', 'NOSCRIPT']);
   const SKIP_SEL = '[data-i18n-skip],.monaco-editor,.xterm,.log-line,.run-log,.markdown-body,[contenteditable="true"]';
-  // User-authored text only gets whole-string dictionary hits, never fragment
-  // rewrites, so a sentence typed by a person is not turned into mixed prose.
+  // User-authored text is opaque, including whole-string dictionary collisions.
+  // Platform labels should be separate DOM nodes outside these data selectors.
   const DATA_SEL = '[data-i18n-data],.ai-user-bubble,.ai-think-body,.collab-process-body,.collab-list-item,.issue-title-cell b,#issueDetailTitle,.detail-desc,.comment-row p';
   const ATTRS = ['placeholder', 'title', 'aria-label', 'data-tip', 'data-tooltip', ...(lang === 'vi' ? ['data-meta'] : [])];
   // data-i18n-data-attrs="aria-label title" marks only those attributes as
@@ -120,34 +126,35 @@
   // A component may already write a localized title containing user-owned data.
   const skipAttr = (el, name) => (el.getAttribute('data-i18n-skip-attrs') || '').split(/\s+/).includes(name);
   const apiErrors = window.LF_I18N_API_ERRORS_EN || {};
-  const fragmentKeys = Object.keys(fragmentsDict).filter(k => k.length > 1 && !Object.hasOwn(apiErrors, k)).sort((a, b) => b.length - a.length);
+  const fragmentKeys = Object.keys(fragmentsDict).filter(key => key.length > 1 && !Object.hasOwn(apiErrors, key)).sort((a, b) => b.length - a.length);
   const fragmentHan = /[\u3400-\u9fff]/;
   const groupFragments = keys => {
     const groups = new Map();
     for (const key of keys) {
-      const matches = groups.get(key[0]) || [];
-      matches.push(key);
-      groups.set(key[0], matches);
+      const candidates = groups.get(key[0]) || [];
+      candidates.push(key);
+      groups.set(key[0], candidates);
     }
     return groups;
   };
   const fragments = groupFragments(fragmentKeys);
   const sentences = groupFragments(fragmentKeys.filter(key => key.length >= 6 && HAN.test(key)));
-  // Upstream's longest-match groups avoid compiling thousands of translations
-  // into one huge regex. VI uses the same bounded, data-safe matching policy.
+  // Match the longest platform fragment without compiling a giant regular expression.
+  // Exact-only entries are intentionally excluded from substring matching.
   function replaceFragments(text, groups, bounded) {
-    let output = '', previousEnd = 0;
+    let out = '';
+    let previousEnd = 0;
     for (let i = 0; i < text.length; i++) {
       const candidates = groups.get(text[i]);
       if (!candidates || (bounded && i > 0 && fragmentHan.test(text[i - 1]))) continue;
       const key = candidates.find(candidate => text.startsWith(candidate, i) &&
         (!bounded || !fragmentHan.test(text[i + candidate.length] || '')));
       if (!key) continue;
-      output += text.slice(previousEnd, i) + fragmentsDict[key];
+      out += text.slice(previousEnd, i) + fragmentsDict[key];
       previousEnd = i + key.length;
       i = previousEnd - 1;
     }
-    return previousEnd ? output + text.slice(previousEnd) : text;
+    return previousEnd ? out + text.slice(previousEnd) : text;
   }
   const punct = [[/，/g, ', '], [/。/g, '. '], [/：/g, ': '], [/；/g, '; '], [/、/g, ', '], [/！/g, '! '], [/？/g, '? '], [/（/g, ' ('], [/）/g, ') '], [/「|」/g, '"'], [/『|』/g, '"']];
   const isVi = lang === 'vi';
@@ -284,11 +291,6 @@
   }
   const cache = new Map();
 
-  function translateExact(text) {
-    const trimmed = text && text.trim();
-    return trimmed && Object.prototype.hasOwnProperty.call(dict, trimmed) ? text.replace(trimmed, () => dict[trimmed]) : text;
-  }
-
   // Output of translateWrapped can still hold user names in Chinese. Writing it back to a text
   // node fires the observer again, and that second pass must not run the fragment rules over it.
   const wrappedDone = new Set();
@@ -337,8 +339,9 @@
     if (skipped(parent)) return;
     const text = node.nodeValue;
     const inline = isVi ? window.LF_I18N_INLINE_VI : window.LF_I18N_INLINE_EN;
-    const next = parent.closest(DATA_SEL) ? translateExact(text)
-      : inline && Object.hasOwn(inline, text) ? inline[text] : translate(text);
+    // Source data is opaque even if it equals a platform dictionary key.
+    if (parent.closest(DATA_SEL) && !parent.matches('[data-i18n-platform]')) return;
+    const next = inline && Object.hasOwn(inline, text) ? inline[text] : translate(text);
     if (next !== node.nodeValue) node.nodeValue = next;
   }
   function translateAttrs(el) {
@@ -352,8 +355,10 @@
       const value = el.getAttribute && el.getAttribute(name);
       if (value && HAN.test(value)) {
         const buildTitle = name === 'title' && el.classList.contains('loopforge-build');
-        const next = buildTitle ? value.replace(/^镜像版本 /, 'Build commit ')
-          : dataAttr(el, name) ? translateExact(value) : translate(value);
+        // User-provided names, provider output, and other data attributes must
+        // not be translated even on a whole-string dictionary collision.
+        if (dataAttr(el, name)) continue;
+        const next = buildTitle ? value.replace(/^镜像版本 /, 'Build commit ') : translate(value);
         if (next !== value) el.setAttribute(name, next);
       }
     }

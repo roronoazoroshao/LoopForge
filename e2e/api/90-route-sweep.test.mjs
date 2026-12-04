@@ -125,7 +125,7 @@ test('platform admins and repository registration validate required fields', asy
   assert.match(chinese.data.error, /projectId/);
   const vietnamese = await status('PUT', '/api/repositories', {}, [400], { headers: { 'X-LoopForge-Language': 'vi' } });
   assert.equal(vietnamese.headers.get('content-language'), 'vi-VN');
-  assert.match(vietnamese.data.error, /Không thể xử lý yêu cầu/);
+  assert.match(vietnamese.data.error, /Nhập projectId và URL kho GitHub/);
   const english = await status('PUT', '/api/repositories', {}, [400], { headers: { 'Accept-Language': 'en-US' } });
   assert.match(english.data.error, /Enter projectId and the GitHub repository URL \(repoUrl\)/);
 });
