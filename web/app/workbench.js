@@ -136,7 +136,7 @@ function agentCliCredentialKind(cli,o){
     use:credentialCopy(`AI 对话的 ${o.name} 模型与以 ${o.name} 运行的 LOOP 节点`,`Mô hình ${o.name} trong trò chuyện AI và các bước LOOP chạy bằng ${o.name}`),
     description:credentialCopy(`AI 对话切换到 ${o.name} 后可选用它的模型，LOOP 在执行机器上以 ${o.name} 运行的节点也使用它。${o.note||''}`,`Trong cuộc trò chuyện AI, có thể chọn mô hình ${o.name}. Các bước LOOP chạy bằng ${o.name} trên máy thực thi cũng sử dụng những mô hình này. ${CLI_CREDENTIAL_NOTES_VI[cli]||''}`),
     guide:o.guide|| (credentialVI()?[['Tạo API Key trong bảng điều khiển của nhà cung cấp mô hình'],['Ghi lại Base URL và giao thức API mà dịch vụ cung cấp'],['Dán API Key, nhập Base URL khi cần và chọn giao thức. Sau khi lưu, chọn mô hình trong danh mục để dùng trong trò chuyện AI.']]:[['在模型服务商控制台创建 API Key'],['记下服务地址和它提供的接口协议'],['粘贴 Key，按需填写 Base URL 并选择协议；保存后可在模型目录里挑选 AI 对话的模型']]),
-    placeholder:credentialCopy(`请输入 ${o.name} API Key`,`Nhập API Key ${o.name}`),
+    placeholder:lfT(`请输入 ${o.name} API Key`,`Enter ${o.name} API Key`,`Nhập API Key ${o.name}`),
     ...(configurable?{
       extra:{name:field+'baseUrl',label:'Base URL',placeholder:o.baseUrl,url:true,clearWithKey:true,required:o.required,note:credentialVI()?(o.extraNote?'Bắt buộc khi dùng gateway tương thích OpenAI':(o.required?'Bắt buộc':'')):(o.extraNote||(o.required?'必填':''))},
       protocol:{name:field+'protocol',options:o.protocols},
@@ -1416,7 +1416,7 @@ function credentialWizardDefaults(kind,user){
   return kind?.extra?credentialExtraValue(kind,credentialValue(user,kind.extra.name)):'';
 }
 function isDirectExecutorForm(wizard=credentialWizard){return wizard?.direct&&wizard.step===2&&credentialKind(wizard.kind)?.group==='model'}
-function credentialAddExecutorTitle(kind){return lfT(`新增 ${kind.name}`,`Add ${kind.name}`)}
+function credentialAddExecutorTitle(kind){return lfT(`新增 ${kind.name}`,`Add ${kind.name}`,`Thêm ${kind.name}`)}
 function openCredentialWizard(key){
   const user=credentialUser();
   if(!state.currentUser||state.currentUser.isGuest||!$('#credentialPanel'))return;
@@ -1588,7 +1588,7 @@ function paintCredentialWizard(direction){
   scrim.querySelector('[data-wizard-step]').textContent=wizard.done?'已完成':`${wizard.step} / 3`;
   scrim.querySelector('[data-wizard-close]').disabled=wizard.saving;
   const dialog=scrim.querySelector('.credential-dialog');
-  dialog.setAttribute('aria-label',isDirectExecutorForm(wizard)?credentialCopy(`新增 ${credentialKind(wizard.kind).name}`,`Thêm ${credentialKind(wizard.kind).name}`):credentialCopy('添加凭证','Thêm thông tin xác thực'));
+  dialog.setAttribute('aria-label',isDirectExecutorForm(wizard)?credentialAddExecutorTitle(credentialKind(wizard.kind)):credentialCopy('添加凭证','Thêm thông tin xác thực'));
   scrim.querySelector('.credential-dialog-foot').innerHTML=credentialWizardFootHTML();
   hydrateCredentialIcons(scrim);
   if(typeof hydrateGitHubConnections==='function')hydrateGitHubConnections(pane);
