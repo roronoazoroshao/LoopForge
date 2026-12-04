@@ -131,7 +131,9 @@ test('generation endpoints answer for an idle conversation', async () => {
   const chinese = { headers: { 'X-LoopForge-Language': 'zh' } };
   const steer = await post(`${path}/generation/steer`, { content: 'This should require a running turn' }, { ...chinese, expect: 409 });
   assert.match(steer.error, /没有进行中的回复/);
-  const vietnameseSteer = await post(`${path}/generation/steer`, { content: 'This should require a running turn' }, { expect: 409 });
+  const vietnameseSteer = await post(`${path}/generation/steer`, { content: 'This should require a running turn' }, {
+    expect: 409, headers: { 'X-LoopForge-Language': 'vi' },
+  });
   assert.match(vietnameseSteer.error, /Mục hoặc tài nguyên liên quan đã thay đổi/);
   const english = { headers: { 'X-LoopForge-Language': 'en' } };
   const englishSteer = await post(`${path}/generation/steer`, { content: 'This should require a running turn' }, { ...english, expect: 409 });

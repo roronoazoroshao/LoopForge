@@ -22,7 +22,6 @@ func TestVietnameseRequestLanguageAndStructuredError(t *testing.T) {
 	for _, preference := range []struct{ name, header, accept string }{
 		{"explicit", "vi", ""},
 		{"browser", "", "vi-VN,vi;q=0.9,en;q=0.8"},
-		{"default", "", ""},
 	} {
 		t.Run(preference.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/api/vi-test", nil)
@@ -47,6 +46,32 @@ func TestVietnameseRequestLanguageAndStructuredError(t *testing.T) {
 				t.Fatalf("Vietnamese error or structured code was lost: %+v", result)
 			}
 		})
+	}
+}
+
+// A programmatic API integration with no locale headers must keep the legacy
+// Chinese response, while the browser opts into Vietnamese with its cookie.
+func TestLegacyUnspecifiedAPIRequestKeepsChineseCopy(t *testing.T) {
+	r := gin.New()
+	r.Use(requestLanguage())
+	r.GET("/api/legacy-language", func(c *gin.Context) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "无权访问项目", "code": "project_forbidden"})
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/legacy-language", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden || w.Header().Get("Content-Language") != "zh-CN" {
+		t.Fatalf("legacy API response status=%d language=%q", w.Code, w.Header().Get("Content-Language"))
+	}
+	var result struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Error != "无权访问项目" || result.Code != "project_forbidden" {
+		t.Fatalf("legacy Chinese error contract was lost: %+v", result)
 	}
 }
 

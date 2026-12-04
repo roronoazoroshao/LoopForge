@@ -22,7 +22,7 @@ const (
 type languageKey struct{}
 
 // Request uses a browser's explicit preference before its negotiated language.
-// The web app defaults to Vietnamese; API calls without a preference match it.
+// The web app sends its default Vietnamese cookie; bare legacy integrations retain Chinese.
 func Request(r *http.Request) Language {
 	isSupported := func(lang Language) bool { return lang == Vietnamese || lang == English || lang == Chinese }
 	if explicit := Language(r.Header.Get("X-LoopForge-Language")); isSupported(explicit) {
@@ -61,10 +61,10 @@ func FromContext(ctx context.Context) Language {
 	switch lang, _ := ctx.Value(languageKey{}).(Language); lang {
 	case English:
 		return English
-	case Chinese:
-		return Chinese
-	default:
+	case Vietnamese:
 		return Vietnamese
+	default:
+		return Chinese
 	}
 }
 

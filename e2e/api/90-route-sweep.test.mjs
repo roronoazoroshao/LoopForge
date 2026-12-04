@@ -123,7 +123,7 @@ test('platform admins and repository registration validate required fields', asy
   const chinese = await status('PUT', '/api/repositories', {}, [400], { headers: { 'X-LoopForge-Language': 'zh' } });
   assert.equal(chinese.headers.get('content-language'), 'zh-CN');
   assert.match(chinese.data.error, /projectId/);
-  const vietnamese = await status('PUT', '/api/repositories', {}, [400]);
+  const vietnamese = await status('PUT', '/api/repositories', {}, [400], { headers: { 'X-LoopForge-Language': 'vi' } });
   assert.equal(vietnamese.headers.get('content-language'), 'vi-VN');
   assert.match(vietnamese.data.error, /Không thể xử lý yêu cầu/);
   const english = await status('PUT', '/api/repositories', {}, [400], { headers: { 'Accept-Language': 'en-US' } });

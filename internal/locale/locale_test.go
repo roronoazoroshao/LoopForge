@@ -19,11 +19,11 @@ func TestRequestLanguage(t *testing.T) {
 		{name: "Vietnamese browser", accept: "vi-VN,vi;q=0.9,en;q=0.6", want: Vietnamese},
 		{name: "Vietnamese saved preference", accept: "en-US", preference: "vi", want: Vietnamese},
 		{name: "Vietnamese API override", accept: "zh-CN", preference: "en", override: "vi", want: Vietnamese},
-		{name: "legacy integration defaults Vietnamese", want: Vietnamese},
-		{name: "fetch without a language preference", accept: "*", want: Vietnamese},
+		{name: "legacy integration defaults Chinese", want: Chinese},
+		{name: "fetch without a language preference", accept: "*", want: Chinese},
 		{name: "wildcard before explicit English", accept: "*,en-US;q=0.8", want: English},
 		{name: "wildcard before explicit Chinese", accept: "*,zh-TW;q=0.8", want: Chinese},
-		{name: "unspecified language", accept: "und", want: Vietnamese},
+		{name: "unspecified language", accept: "und", want: Chinese},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
