@@ -206,10 +206,15 @@ test('delete: execution history requires force; a waiting run blocks deletion', 
   assert.equal(waiting.issue.deletionBlock?.code, 'active');
   assert.equal(waiting.issue.deletionBlock?.runId, doomed.runId);
   assert.match(waiting.issue.deletionBlock.reason, /未结束的运行/);
-  const busy = await api('DELETE', `/api/issues/${doomed.id}?force=true`, undefined, { expect: 409 });
+  const busy = await api('DELETE', `/api/issues/${doomed.id}?force=true`, undefined, {
+    expect: 409, headers: { 'X-LoopForge-Language': 'zh' },
+  });
   assert.equal(busy.error, waiting.issue.deletionBlock.reason);
   assert.equal(busy.deletionBlock?.runId, doomed.runId);
   assert.notEqual(busy.deletionRequiresForce, true);
+  const vietnameseBusy = await api('DELETE', `/api/issues/${doomed.id}?force=true`, undefined, { expect: 409 });
+  assert.match(vietnameseBusy.error, /Mục hoặc tài nguyên liên quan đã thay đổi/);
+  assert.equal(vietnameseBusy.deletionBlock?.runId, doomed.runId);
   assert.equal((await get(`/api/issues/${doomed.id}`)).issue.id, doomed.id);
 
   await post(`/api/runs/${doomed.runId}/cancel`, {});

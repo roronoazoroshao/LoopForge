@@ -87,12 +87,18 @@ for (const [path, check] of readOnly) {
 }
 
 test('GET /api/knowledge/sources answers 503 with a reason when the knowledge base is not connected', async () => {
-  const res = await api('GET', '/api/knowledge/sources', undefined, { expect: [200, 503], raw: true });
+  const res = await api('GET', '/api/knowledge/sources', undefined, {
+    expect: [200, 503], raw: true, headers: { 'X-LoopForge-Language': 'zh' },
+  });
   if (res.status === 200) {
     assert.ok(res.data);
     return;
   }
+  assert.equal(res.headers.get('content-language'), 'zh-CN');
   assert.match(res.data.error, /知识库/);
+  const vietnamese = await api('GET', '/api/knowledge/sources', undefined, { expect: 503, raw: true });
+  assert.equal(vietnamese.headers.get('content-language'), 'vi-VN');
+  assert.match(vietnamese.data.error, /Dịch vụ cần thiết đang không khả dụng/);
   const english = await api('GET', '/api/knowledge/sources', undefined, {
     expect: 503, raw: true, headers: { 'Accept-Language': 'en-US' },
   });

@@ -128,12 +128,15 @@ test('generation endpoints answer for an idle conversation', async () => {
   const path = `${S}/${session.id}`;
   await get(`${path}/generation`, { expect: 404 });
   await post(`${path}/generation/cancel`, {}, { expect: [404, 409] });
-  const steer = await post(`${path}/generation/steer`, { content: 'This should require a running turn' }, { expect: 409 });
+  const chinese = { headers: { 'X-LoopForge-Language': 'zh' } };
+  const steer = await post(`${path}/generation/steer`, { content: 'This should require a running turn' }, { ...chinese, expect: 409 });
   assert.match(steer.error, /没有进行中的回复/);
+  const vietnameseSteer = await post(`${path}/generation/steer`, { content: 'This should require a running turn' }, { expect: 409 });
+  assert.match(vietnameseSteer.error, /Mục hoặc tài nguyên liên quan đã thay đổi/);
   const english = { headers: { 'X-LoopForge-Language': 'en' } };
   const englishSteer = await post(`${path}/generation/steer`, { content: 'This should require a running turn' }, { ...english, expect: 409 });
   assert.equal(englishSteer.error, 'There is no reply in progress.');
-  const diagnostics = await get(`${path}/generations/${newId('missing-generation')}/diagnostics`, { expect: 404 });
+  const diagnostics = await get(`${path}/generations/${newId('missing-generation')}/diagnostics`, { ...chinese, expect: 404 });
   assert.match(diagnostics.error, /没有可用的诊断记录/);
   const englishDiagnostics = await get(`${path}/generations/${newId('missing-generation')}/diagnostics`, { ...english, expect: 404 });
   assert.equal(englishDiagnostics.error, 'No diagnostics are available for this reply.');

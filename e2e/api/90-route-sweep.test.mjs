@@ -120,7 +120,12 @@ test('OTLP ingest accepts an empty export', async () => {
 
 test('platform admins and repository registration validate required fields', async () => {
   await status('PUT', '/api/platform/admins', {}, [400, 403]);
-  assert.match((await status('PUT', '/api/repositories', {}, [400])).data.error, /projectId/);
+  const chinese = await status('PUT', '/api/repositories', {}, [400], { headers: { 'X-LoopForge-Language': 'zh' } });
+  assert.equal(chinese.headers.get('content-language'), 'zh-CN');
+  assert.match(chinese.data.error, /projectId/);
+  const vietnamese = await status('PUT', '/api/repositories', {}, [400]);
+  assert.equal(vietnamese.headers.get('content-language'), 'vi-VN');
+  assert.match(vietnamese.data.error, /Không thể xử lý yêu cầu/);
   const english = await status('PUT', '/api/repositories', {}, [400], { headers: { 'Accept-Language': 'en-US' } });
   assert.match(english.data.error, /Enter projectId and the GitHub repository URL \(repoUrl\)/);
 });
